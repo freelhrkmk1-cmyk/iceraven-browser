@@ -1,0 +1,72 @@
+# YX official build — GitHub Actions fallback (DRAFT, not yet enabled)
+# Purpose: build the exact same forkRelease APK on GitHub's runner (7 GB RAM)
+# when the local VM keeps resetting / choking on mergeDex.
+# Adapted from Iceraven's own .github/workflows/ci.yml in this repo.
+# Differences from upstream CI, all deliberate:
+#  - trigger is workflow_dispatch only (manual, no accidental runs)
+#  - NO "Replace strings" sed step: it would brand the app Iceraven; the YX
+#    strings/icons are already committed in the tree (see fallback guide)
+#  - NO signing step: app/build.gradle signs forkRelease with the debug
+#    keystore already (line ~200), so the APK is installable as built
+#  - build flags match the local command: -PdisableOptimization (no R8,
+#    Li approved dropping R8) -x lintVitalForkRelease --max-workers=1
+#  - VERSION_NAME is fixed to YX-1.0: a fresh fork has no tags, so
+#    `git describe --tags` (upstream's way) would come back empty
+name: YX Build
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-yx:
+    name: Build YX forkRelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: 'true'
+          fetch-depth: 0
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Install Android SDK with pieces Gradle skips
+        run: ./automation/iceraven/install-sdk.sh
+
+      - name: Inspect memory
+        run: free -h
+
+      - name: Patch on the fly
+        run: |
+          ./automation/iceraven/patch_android_components.sh
+          ./automation/iceraven/setup_venv.sh
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build forkRelease variant of app
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
+        run: |
+          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=YX-1.0 -PdisableOptimization --stacktrace --no-daemon -x lintVitalForkRelease --max-workers=1
+
+      - name: List APKs
+        run: |
+          /usr/bin/ls -alh gradle/build/app/outputs/apk/forkRelease/
+
+      - name: Upload arm64 APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: gradle/build/app/outputs/apk/forkRelease/app-arm64-v8a-forkRelease.apk
+          name: YX-1.0-arm64-v8a.apk
+
+      - name: Upload all APKs
+        uses: actions/upload-artifact@v7
+        with:
+          path: gradle/build/app/outputs/apk/forkRelease/*.apk
+          name: YX-1.0-all-apks

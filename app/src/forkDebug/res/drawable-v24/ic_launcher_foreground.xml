@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- YX launcher foreground: final YX icon art (purple calligraphy YX, clouds,
+     Simplified Chinese rows), pre-scaled into the 66dp adaptive-icon safe zone
+     in yx_launcher_foreground.png. Background is white to blend with the art. -->
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@drawable/yx_launcher_foreground"
+    android:gravity="fill" />
