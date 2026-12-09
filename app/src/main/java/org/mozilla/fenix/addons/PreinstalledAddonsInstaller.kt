@@ -19,6 +19,7 @@ import mozilla.components.feature.addons.Addon
 import mozilla.components.support.base.log.logger.Logger
 import mozilla.components.support.webextensions.WebExtensionSupport
 import org.mozilla.fenix.components.Components
+import java.util.concurrent.TimeoutException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -232,7 +233,10 @@ class PreinstalledAddonsInstaller(
 
         if (installedAddon == null) {
             return InstallResult.TransientFailure(
-                TimeoutCancellationException("Timed out while installing ${addon.id}"),
+                // NOTE: kotlinx.coroutines.TimeoutCancellationException's
+                // (message) constructor is internal, so a plain
+                // TimeoutException carries the timeout instead.
+                TimeoutException("Timed out while installing ${addon.id}"),
             )
         }
 
@@ -258,7 +262,7 @@ class PreinstalledAddonsInstaller(
                     )
                 }
             }
-        } ?: throw TimeoutCancellationException("Timed out while enabling ${addon.id}")
+        } ?: throw TimeoutException("Timed out while enabling ${addon.id}")
     }
 
     /**

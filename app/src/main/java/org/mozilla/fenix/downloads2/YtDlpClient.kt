@@ -196,8 +196,10 @@ object YtDlpClient {
             f.vcodec != null && f.vcodec != "none" && f.acodec != null && f.acodec != "none"
 
         // Best audio-only format (largest known size) for the audio-only option.
+        // NOTE: VideoFormat.fileSize / fileSizeApproximate are non-null Long
+        // (0 when unknown) — not `filesize` / `filesizeApprox`.
         val bestAudio = formats.filter { isAudioOnly(it) }
-            .maxByOrNull { it.filesize ?: it.filesizeApprox ?: 0L }
+            .maxByOrNull { if (it.fileSize > 0) it.fileSize else it.fileSizeApproximate }
 
         formats.forEach { format ->
             val height = format.height ?: 0
@@ -205,7 +207,7 @@ object YtDlpClient {
                 return@forEach
             }
             val ext = (format.ext ?: "mp4").lowercase()
-            val size = format.filesize ?: format.filesizeApprox
+            val size = if (format.fileSize > 0) format.fileSize else format.fileSizeApproximate
             when {
                 isCombined(format) -> {
                     val option = MediaFormatOption(
@@ -269,12 +271,12 @@ object YtDlpClient {
             result.add(
                 MediaFormatOption(
                     id = "audio-only",
-                    label = "Chỉ âm thanh (${(bestAudio.ext ?: "m4a")}, ${formatSize(bestAudio.filesize ?: bestAudio.filesizeApprox)})",
+                    label = "Chỉ âm thanh (${(bestAudio.ext ?: "m4a")}, ${formatSize(if (bestAudio.fileSize > 0) bestAudio.fileSize else bestAudio.fileSizeApproximate)})",
                     height = 0,
                     width = 0,
                     ext = bestAudio.ext ?: "m4a",
                     isAudioOnly = true,
-                    fileSize = bestAudio.filesize ?: bestAudio.filesizeApprox,
+                    fileSize = if (bestAudio.fileSize > 0) bestAudio.fileSize else bestAudio.fileSizeApproximate,
                     directUrl = null,
                     ytDlpFormatId = bestAudio.formatId,
                     recommended = false,

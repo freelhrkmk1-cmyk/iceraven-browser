@@ -9,11 +9,12 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.TransformationRequest
 import androidx.media3.transformer.Transformer
 import java.io.File
 import kotlin.coroutines.resume
@@ -92,12 +93,21 @@ object MediaTranscoder {
         if (output.exists()) {
             output.delete()
         }
-        val request = TransformationRequest.Builder()
-            .setVideoMimeType(MimeTypes.VIDEO_H265)
-            .setResolution(targetWidth, TARGET_HEIGHT)
+        // Media3 1.11.1: TransformationRequest.Builder.setResolution is
+        // package-private (not public API) and EditedMediaItem has no
+        // setTransformationRequest, so the output size is set by scaling the
+        // frames with an effect — the encoder output follows the scaled frame
+        // size. Uniform scale would keep the aspect ratio exactly; the width
+        // is rounded to an even number (MediaCodec requirement) which changes
+        // the aspect by less than one pixel. The H.265 codec is chosen on the
+        // Transformer.Builder in runTransformer.
+        val scaleY = TARGET_HEIGHT.toFloat() / height
+        val scaleX = if (width > 0) targetWidth.toFloat() / width else scaleY
+        val scaleEffect = ScaleAndRotateTransformation.Builder()
+            .setScale(scaleX, scaleY)
             .build()
         val editedItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(input)))
-            .setTransformationRequest(request)
+            .setEffects(Effects(emptyList(), listOf(scaleEffect)))
             .build()
         return runTransformer(context, editedItem, output)
     }
@@ -126,6 +136,7 @@ object MediaTranscoder {
             }
         }
         val transformer = Transformer.Builder(context)
+            .setVideoMimeType(MimeTypes.VIDEO_H265)
             .addListener(listener)
             .build()
         continuation.invokeOnCancellation {
