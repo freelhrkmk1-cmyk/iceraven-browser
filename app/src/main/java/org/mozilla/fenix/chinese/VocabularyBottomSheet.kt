@@ -21,7 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -80,7 +80,7 @@ fun VocabularyBottomSheet(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(horizontal = HorizontalPadding),
         )
-        TabRow(
+        PrimaryTabRow(
             selectedTabIndex = tab.ordinal,
             modifier = Modifier.padding(top = 8.dp, start = HorizontalPadding, end = HorizontalPadding),
         ) {

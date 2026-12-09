@@ -127,7 +127,7 @@ class AiChatClient(
             .build()
 
         okHttpClient.newCall(request).execute().use { response ->
-            val responseBody = response.body?.string().orEmpty()
+            val responseBody = response.body.string()
             if (!response.isSuccessful) {
                 throw AiApiException("Muse HTTP ${response.code}: ${responseBody.take(ERROR_SNIPPET_LENGTH)}")
             }
@@ -180,7 +180,7 @@ class AiChatClient(
             .build()
 
         okHttpClient.newCall(request).execute().use { response ->
-            val responseBody = response.body?.string().orEmpty()
+            val responseBody = response.body.string()
             if (!response.isSuccessful) {
                 throw AiApiException("Gemini HTTP ${response.code}: ${responseBody.take(ERROR_SNIPPET_LENGTH)}")
             }

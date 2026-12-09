@@ -202,7 +202,7 @@ object YtDlpClient {
             .maxByOrNull { if (it.fileSize > 0) it.fileSize else it.fileSizeApproximate }
 
         formats.forEach { format ->
-            val height = format.height ?: 0
+            val height = format.height
             if (height <= 0) {
                 return@forEach
             }
@@ -214,7 +214,7 @@ object YtDlpClient {
                         id = "combined-$height",
                         label = labelFor(height, ext, size),
                         height = height,
-                        width = format.width ?: 0,
+                        width = format.width,
                         ext = ext,
                         isAudioOnly = false,
                         fileSize = size,
@@ -234,7 +234,7 @@ object YtDlpClient {
                         id = "video-$height",
                         label = labelFor(height, ext, size) + " + âm thanh",
                         height = height,
-                        width = format.width ?: 0,
+                        width = format.width,
                         ext = "mp4",
                         isAudioOnly = false,
                         fileSize = size,

@@ -182,7 +182,7 @@ class SegmentedDownloader(
                     logger.error("Range request failed: HTTP ${response.code} for $url")
                     return false
                 }
-                val body = response.body ?: return false
+                val body = response.body
                 // The server must honour the range; a 200 means it ignored Range.
                 if (response.code == 200 && already > 0) {
                     logger.error("Server ignored Range for $url; refusing to append to partial segment")
@@ -239,7 +239,7 @@ class SegmentedDownloader(
                     logger.error("Download failed: HTTP ${response.code} for $url")
                     return null
                 }
-                val body = response.body ?: return null
+                val body = response.body
                 // Server ignored Range: restart from scratch rather than corrupting the file.
                 val resume = response.code == 206 || already == 0L
                 var downloaded = if (resume) already else 0L
