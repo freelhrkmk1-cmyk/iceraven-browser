@@ -51,6 +51,10 @@ import org.mozilla.fenix.BuildConfig
 import org.mozilla.fenix.Config
 import org.mozilla.fenix.FeatureFlags
 import org.mozilla.fenix.R
+import org.mozilla.fenix.chinese.ChinesePronunciationPlayer
+import org.mozilla.fenix.chinese.ChineseVocabularyRepository
+import org.mozilla.fenix.chinese.OpenCidianDictionary
+import org.mozilla.fenix.chinese.db.ChineseLearningDatabase
 import org.mozilla.fenix.autofill.AutofillConfirmActivity
 import org.mozilla.fenix.autofill.AutofillSearchActivity
 import org.mozilla.fenix.autofill.AutofillUnlockActivity
@@ -284,6 +288,13 @@ class Components(
     }
     val settings by lazy { Settings(context) }
     val fenixOnboarding by lazy { FenixOnboarding(context) }
+
+    /** YX Chinese learning (Phase 1): lazy OpenCidian dictionary, vocabulary notebook + SM-2, Mandarin TTS. */
+    val chineseDictionary by lazy { OpenCidianDictionary(context) }
+    val chineseVocabularyRepository by lazy {
+        ChineseVocabularyRepository(ChineseLearningDatabase.get(context))
+    }
+    val chinesePronunciationPlayer by lazy { ChinesePronunciationPlayer(context) }
 
     val playStoreReviewPromptController by lazy {
         PlayStoreReviewPromptController(

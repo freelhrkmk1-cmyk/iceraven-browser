@@ -64,6 +64,7 @@ import org.mozilla.fenix.components.metrics.installSourcePackage
 import org.mozilla.fenix.components.share.isSystemShareSheetSupported
 import org.mozilla.fenix.components.toolbar.ToolbarPosition
 import org.mozilla.fenix.components.toolbar.gestures.ToolbarHorizontalGesturesHandler
+import org.mozilla.fenix.downloads2.MediaDownloadDialogFragment
 import org.mozilla.fenix.components.toolbar.gestures.ToolbarVerticalGesturesHandler
 import org.mozilla.fenix.compose.snackbar.Snackbar
 import org.mozilla.fenix.compose.snackbar.SnackbarState
@@ -579,7 +580,8 @@ class BrowserFragment : BaseBrowserFragment(), UserInteractionHandler, SystemIns
                 requireContext(),
                 contextMenuCandidateAppLinksUseCases,
             ) +
-            createOpenWithGoogleLensCandidate(context)
+            createOpenWithGoogleLensCandidate(context) +
+            createDownloadVideoCandidate(context)
     }
 
     private fun navigateToShareFragment(
@@ -613,6 +615,32 @@ class BrowserFragment : BaseBrowserFragment(), UserInteractionHandler, SystemIns
                 navOptions = NavOptions.Builder().setPopUpTo(popUpToId, false).build(),
             )
     }
+
+    /**
+     * YX "Tải video": long-press on a <video> / <audio> element offers downloading it
+     * through the YX quality picker. Plain file URLs download directly (segmented);
+     * blob: URLs and hard sites go through yt-dlp — the dialog decides, using the
+     * tab's page URL as fallback. Shown next to the stock "Save video/audio" item,
+     * which only does a single-threaded plain download.
+     */
+    private fun createDownloadVideoCandidate(context: Context) =
+        ContextMenuCandidate(
+            id = "yx.contextmenu.download_video",
+            label = context.getString(R.string.media_download_context_title),
+            showFor = { _, hitResult ->
+                (hitResult is HitResult.VIDEO || hitResult is HitResult.AUDIO) &&
+                    hitResult.src.isNotEmpty()
+            },
+            action = { tab, hitResult ->
+                val title = when (hitResult) {
+                    is HitResult.VIDEO -> hitResult.title
+                    is HitResult.AUDIO -> hitResult.title
+                    else -> null
+                }.orEmpty()
+                MediaDownloadDialogFragment.newInstance(tab.id, hitResult.src, title)
+                    .show(parentFragmentManager, MediaDownloadDialogFragment.TAG)
+            },
+        )
 
     private fun createOpenWithGoogleLensCandidate(context: Context) =
         ContextMenuCandidate(

@@ -7,11 +7,14 @@ package org.mozilla.fenix.components.menu.configuration
 import androidx.annotation.VisibleForTesting
 import org.mozilla.fenix.components.menu.CustomizedMenuInfo
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.AddToHomeScreen
+import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.AiAssistant
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Back
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Bookmark
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Bookmarks
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.CustomizeReaderView
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.DesktopSite
+import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.DownloadNovel
+import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.DownloadVideo
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Downloads
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Extensions
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.FindInPage
@@ -139,6 +142,7 @@ object BrowserMenuConfiguration {
                                 listOf(
                                     Translate,
                                     SummarizePage,
+                                    AiAssistant,
                                     MoveToNormalTabs,
                                     ReportBrokenSite,
                                     Shortcut,
@@ -146,6 +150,8 @@ object BrowserMenuConfiguration {
                                     SaveToCollection,
                                     OpenInApp,
                                     SaveAsPdf,
+                                    DownloadNovel,
+                                    DownloadVideo,
                                     Print,
                                 )
                             ),

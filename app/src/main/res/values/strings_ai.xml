@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+-->
+<resources>
+    <!-- YX AI assistant (Batch A) -->
+    <string name="ai_assistant_title">AI Assistant</string>
+    <string name="ai_assistant_menu_item">AI Assistant</string>
+    <string name="ai_chat_input_hint">Ask AI anything…</string>
+    <string name="ai_chat_send">Send</string>
+    <string name="ai_chat_empty_state">Ask a question to start chatting.\nYour API keys stay on this device.</string>
+    <string name="ai_chat_thinking">Thinking…</string>
+    <string name="ai_chat_error_no_keys">No API key yet. Add your Muse or Gemini API key in settings to start chatting.</string>
+    <string name="ai_chat_error_no_keys_action">Open API key settings</string>
+    <string name="ai_chat_error_generic">Something went wrong. Check your connection and API keys, then try again.</string>
+    <string name="ai_chat_provider_claude">Muse</string>
+    <string name="ai_chat_provider_gemini">Gemini</string>
+    <string name="ai_chat_open_settings">AI settings</string>
+
+    <!-- AI API key settings -->
+    <string name="ai_settings_title">AI API Keys</string>
+    <string name="ai_settings_claude_key_title">Muse API key</string>
+    <string name="ai_settings_claude_key_summary">Your Anthropic API key, stored encrypted on this device</string>
+    <string name="ai_settings_claude_key_dialog_title">Muse API key</string>
+    <string name="ai_settings_gemini_key_title">Gemini API key</string>
+    <string name="ai_settings_gemini_key_summary">Your Google AI Studio API key, stored encrypted on this device</string>
+    <string name="ai_settings_gemini_key_dialog_title">Gemini API key</string>
+    <string name="ai_settings_keys_info">Keys are stored encrypted on this device and are never sent anywhere except to Anthropic (Muse) or Google (Gemini) when you chat. Muse is tried first; Gemini is used as a fallback when Muse is unavailable.</string>
+    <string name="ai_settings_storage_unavailable">Encrypted storage is unavailable on this device, so keys cannot be saved.</string>
+
+    <!-- Preference keys -->
+    <string name="pref_key_ai_claude_api_key" translatable="false">pref_key_ai_claude_api_key</string>
+    <string name="pref_key_ai_gemini_api_key" translatable="false">pref_key_ai_gemini_api_key</string>
+</resources>

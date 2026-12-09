@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings for the YX Chinese-learning feature (Phase 1: long-press lookup,
+  vocabulary notebook, flashcards). Vietnamese UI strings; see
+  app/src/main/assets/opencidian/README.md for the dictionary attribution.
+-->
+<resources>
+    <!-- Selection-menu action shown when the selected text contains Chinese -->
+    <string name="chinese_lookup_action">Tra cứu</string>
+    <string name="chinese_lookup_title">Tra cứu tiếng Trung</string>
+    <string name="chinese_lookup_loading">Đang tra từ điển…</string>
+    <string name="chinese_lookup_not_found">Không tìm thấy trong từ điển</string>
+    <string name="chinese_lookup_not_found_hint">Thử bôi đen ít chữ hơn, hoặc chỉ một chữ Hán.</string>
+    <string name="chinese_lookup_pronounce">Phát âm</string>
+    <string name="chinese_lookup_no_tts">Thiết bị chưa có giọng đọc tiếng Trung</string>
+    <string name="chinese_lookup_save">Lưu vào sổ từ</string>
+    <string name="chinese_lookup_saved">Đã lưu vào sổ từ</string>
+    <string name="chinese_lookup_open_vocab">Sổ từ vựng</string>
+    <string name="chinese_lookup_hanviet">Hán Việt</string>
+    <string name="chinese_lookup_meaning_vi">Nghĩa tiếng Việt</string>
+    <string name="chinese_lookup_meaning_en">Nghĩa tiếng Anh</string>
+    <string name="chinese_lookup_hsk2">HSK 2.0 cấp %1$d</string>
+    <string name="chinese_lookup_hsk3">HSK 3.0 cấp %1$d</string>
+    <string name="chinese_lookup_matched_prefix">Từ gần nhất: %1$s</string>
+
+    <!-- Vocabulary notebook + flashcards -->
+    <string name="chinese_vocab_title">Sổ từ vựng</string>
+    <string name="chinese_vocab_tab_list">Sổ từ</string>
+    <string name="chinese_vocab_tab_review">Ôn tập</string>
+    <string name="chinese_vocab_empty">Chưa lưu từ nào. Bôi đen chữ Hán trên trang rồi chọn “Tra cứu” để lưu từ mới.</string>
+    <string name="chinese_vocab_delete">Xóa từ này</string>
+    <string name="chinese_vocab_due_now">Đến hạn ôn</string>
+    <string name="chinese_vocab_due_in_days">Ôn lại sau %1$d ngày</string>
+    <string name="chinese_vocab_due_today">Ôn lại hôm nay</string>
+    <string name="chinese_vocab_show_answer">Hiện đáp án</string>
+    <string name="chinese_vocab_show_answer_hint">Nghĩ nghĩa của từ rồi bấm để xem đáp án.</string>
+    <string name="chinese_vocab_again">Quên</string>
+    <string name="chinese_vocab_hard">Khó</string>
+    <string name="chinese_vocab_good">Nhớ</string>
+    <string name="chinese_vocab_easy">Dễ</string>
+    <string name="chinese_vocab_all_done">Hết thẻ đến hạn. Hẹn gặp lại vào lần ôn sau!</string>
+    <string name="chinese_vocab_remaining">Còn %1$d thẻ</string>
+</resources>

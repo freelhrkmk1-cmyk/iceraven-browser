@@ -79,6 +79,7 @@ class WallpapersUseCasesTest {
     private val mockFileManager =
         mockk<WallpaperFileManager> {
             coEvery { clean(any(), any()) } returns mockk()
+            coEvery { wallpaperImagesExist(any()) } returns false
         }
 
     private val mockFolder: File by lazy { temporaryFolder.newFolder() }

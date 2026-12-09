@@ -123,6 +123,13 @@
             app:iconSpaceReserved="false"
             android:title="@string/preferences_private_browsing_options" />
 
+        <!-- YX app lock: open the AppLockFragment toggle screen. -->
+        <androidx.preference.Preference
+            android:key="@string/pref_key_app_lock"
+            app:iconSpaceReserved="false"
+            android:title="@string/preferences_app_lock_title"
+            android:summary="@string/preferences_app_lock_summary" />
+
         <org.mozilla.fenix.settings.IPProtectionPreference
             android:key="@string/pref_key_ip_protection_settings"
             app:iconSpaceReserved="false"
@@ -200,6 +207,13 @@
             android:key="@string/pref_key_downloads"
             app:iconSpaceReserved="false"
             android:title="@string/preferences_downloads_2" />
+
+        <!-- YX novel TXT download: edit the ad-keyword list (opens a dialog, no nav destination). -->
+        <androidx.preference.Preference
+            android:key="@string/pref_key_novel_ad_keywords"
+            app:iconSpaceReserved="false"
+            android:title="@string/preferences_novel_ad_keywords"
+            android:summary="@string/preferences_novel_ad_keywords_summary" />
 
         <androidx.preference.Preference
             android:key="@string/pref_key_firefox_labs"

@@ -4,10 +4,12 @@
 
 package org.mozilla.fenix.settings.wallpaper
 
+import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -20,6 +22,7 @@ import mozilla.components.lib.state.ext.observeAsComposableState
 import mozilla.telemetry.glean.private.NoExtras
 import org.mozilla.fenix.GleanMetrics.Wallpapers
 import org.mozilla.fenix.R
+import org.mozilla.fenix.components.appstate.AppAction
 import org.mozilla.fenix.compose.core.Action
 import org.mozilla.fenix.compose.snackbar.Snackbar
 import org.mozilla.fenix.compose.snackbar.SnackbarState
@@ -29,6 +32,7 @@ import org.mozilla.fenix.ext.openToBrowser
 import org.mozilla.fenix.ext.requireComponents
 import org.mozilla.fenix.ext.showToolbar
 import org.mozilla.fenix.theme.FirefoxTheme
+import org.mozilla.fenix.wallpapers.CustomWallpaperManager
 import org.mozilla.fenix.wallpapers.Wallpaper
 
 /** Settings screen allowing users to choose what wallpaper the application should use. */
@@ -40,6 +44,20 @@ class WallpaperSettingsFragment : Fragment(), SystemInsetsPaddedFragment {
     private val wallpaperUseCases by lazy {
         requireComponents.useCases.wallpaperUseCases
     }
+
+    private val customWallpaperManager by lazy {
+        CustomWallpaperManager(requireContext(), requireContext().filesDir)
+    }
+
+    /** System image picker used to choose a custom wallpaper image. */
+    private val pickCustomWallpaperImage =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+            if (uri != null) {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    onCustomWallpaperPicked(uri)
+                }
+            }
+        }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -67,8 +85,16 @@ class WallpaperSettingsFragment : Fragment(), SystemInsetsPaddedFragment {
 
                         val coroutineScope = rememberCoroutineScope()
 
+                        // The custom wallpaper has its own collection and its own section in the
+                        // UI, so keep it out of the grouped wallpapers.
+                        val customWallpaper = wallpapers.find { it.name == Wallpaper.CUSTOM }
+
                         WallpaperSettings(
-                            wallpaperGroups = wallpapers.groupByDisplayableCollection(),
+                            wallpaperGroups =
+                                wallpapers
+                                    .filter { it.name != Wallpaper.CUSTOM }
+                                    .groupByDisplayableCollection(),
+                            customWallpaper = customWallpaper,
                             selectedWallpaper = currentWallpaper,
                             loadWallpaperResource = { wallpaper, size ->
                                 wallpaperUseCases.loadThumbnail(wallpaper, size)
@@ -80,6 +106,9 @@ class WallpaperSettingsFragment : Fragment(), SystemInsetsPaddedFragment {
                                         onWallpaperSelected(it, result, requireView())
                                     }
                                 }
+                            },
+                            onPickCustomWallpaper = {
+                                pickCustomWallpaperImage.launch("image/*")
                             },
                             onLearnMoreClick = { url, collectionName ->
                                 findNavController().openToBrowser()
@@ -147,6 +176,40 @@ class WallpaperSettingsFragment : Fragment(), SystemInsetsPaddedFragment {
         }
 
         view.context.components.settings.showWallpaperOnboarding = false
+    }
+
+    /**
+     * Save the image picked from the system picker as the custom wallpaper and select it. If the
+     * image cannot be saved, a snackbar is shown and the current wallpaper is left unchanged.
+     */
+    private suspend fun onCustomWallpaperPicked(uri: Uri) {
+        if (!customWallpaperManager.saveCustomWallpaper(uri)) {
+            Snackbar.make(
+                snackBarParentView = requireView(),
+                snackbarState =
+                    SnackbarState(
+                        message = getString(R.string.wallpaper_custom_save_error_snackbar_message),
+                    ),
+            )
+                .show()
+            return
+        }
+
+        wallpaperUseCases.selectWallpaper(Wallpaper.Custom)
+
+        // The custom wallpaper is not part of the remote metadata, so the store does not know
+        // about it until the next wallpaper initialization; add it now so its thumbnail shows
+        // up (and is marked selected) without an app restart.
+        val availableWallpapers = appStore.state.wallpaperState.availableWallpapers
+        if (availableWallpapers.none { it.name == Wallpaper.CUSTOM }) {
+            appStore.dispatch(
+                AppAction.WallpaperAction.UpdateAvailableWallpapers(
+                    availableWallpapers + Wallpaper.Custom,
+                ),
+            )
+        }
+
+        requireView().context.components.settings.showWallpaperOnboarding = false
     }
 
     override fun onResume() {

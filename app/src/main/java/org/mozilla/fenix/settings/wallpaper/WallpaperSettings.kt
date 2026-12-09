@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,6 +42,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
@@ -56,6 +58,7 @@ import mozilla.components.compose.base.modifier.debouncedClickable
 import mozilla.components.compose.base.modifier.thenConditional
 import mozilla.components.compose.base.theme.PreviewThemeProvider
 import mozilla.components.compose.base.theme.Theme
+import mozilla.components.ui.icons.R as iconsR
 import org.mozilla.fenix.R
 import org.mozilla.fenix.compose.ClickableSubstringLink
 import org.mozilla.fenix.theme.FirefoxTheme
@@ -69,6 +72,8 @@ import org.mozilla.fenix.wallpapers.Wallpaper
  * @param loadWallpaperResource Callback to handle loading a wallpaper bitmap. Only optional in the default case.
  * @param selectedWallpaper The currently selected wallpaper.
  * @param onSelectWallpaper Callback for when a new wallpaper is selected.
+ * @param customWallpaper The saved user-picked custom wallpaper, or null if none has been picked yet.
+ * @param onPickCustomWallpaper Callback for when the user taps the tile that opens the system image picker.
  * @param onLearnMoreClick Callback for when the learn more action is clicked from the group description. Parameters are
  *   the URL that is clicked and the name of the collection.
  */
@@ -78,6 +83,8 @@ fun WallpaperSettings(
     loadWallpaperResource: suspend (Wallpaper, Size) -> Bitmap?,
     selectedWallpaper: Wallpaper,
     onSelectWallpaper: (Wallpaper) -> Unit,
+    customWallpaper: Wallpaper? = null,
+    onPickCustomWallpaper: () -> Unit = {},
     onLearnMoreClick: (String, String) -> Unit,
 ) {
     Surface {
@@ -87,6 +94,16 @@ fun WallpaperSettings(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = FirefoxTheme.layout.space.dynamic400)
         ) {
+            Spacer(modifier = Modifier.height(FirefoxTheme.layout.space.dynamic400))
+
+            CustomWallpaperSection(
+                customWallpaper = customWallpaper,
+                selectedWallpaper = selectedWallpaper,
+                loadWallpaperResource = loadWallpaperResource,
+                onSelectWallpaper = onSelectWallpaper,
+                onPickCustomWallpaper = onPickCustomWallpaper,
+            )
+
             Spacer(modifier = Modifier.height(FirefoxTheme.layout.space.dynamic400))
 
             wallpaperGroups.forEach { (collection, wallpapers) ->
@@ -180,6 +197,91 @@ private fun WallpaperGroupHeading(
                     onLearnMoreClick(collection.learnMoreUrl, collection.name)
                 }
             }
+        }
+    }
+}
+
+/**
+ * The "your image" section: the saved custom wallpaper thumbnail when one exists, plus a tile that opens the system
+ * image picker to choose (or replace) it. The custom wallpaper is kept out of [wallpaperGroups] because it belongs to
+ * its own collection and must not be shown under another collection's heading.
+ *
+ * @param customWallpaper The saved user-picked custom wallpaper, or null if none has been picked yet.
+ * @param selectedWallpaper The currently selected wallpaper.
+ * @param loadWallpaperResource Callback to handle loading a wallpaper bitmap at the size it is drawn at.
+ * @param onSelectWallpaper Action to take when a new wallpaper is selected.
+ * @param onPickCustomWallpaper Action to take when the pick-image tile is tapped.
+ */
+@Composable
+private fun CustomWallpaperSection(
+    customWallpaper: Wallpaper?,
+    selectedWallpaper: Wallpaper,
+    loadWallpaperResource: suspend (Wallpaper, Size) -> Bitmap?,
+    onSelectWallpaper: (Wallpaper) -> Unit,
+    onPickCustomWallpaper: () -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.wallpaper_custom_title),
+        color = MaterialTheme.colorScheme.onSurface,
+        style = FirefoxTheme.typography.subtitle2,
+    )
+
+    Spacer(modifier = Modifier.height(FirefoxTheme.layout.space.dynamic400))
+
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(FirefoxTheme.layout.space.dynamic150),
+        verticalArrangement = Arrangement.spacedBy(FirefoxTheme.layout.space.dynamic150),
+    ) {
+        if (customWallpaper != null) {
+            WallpaperThumbnailItem(
+                wallpaper = customWallpaper,
+                loadWallpaperResource = loadWallpaperResource,
+                isSelected = selectedWallpaper.name == customWallpaper.name,
+                isLoading = false,
+                onSelect = onSelectWallpaper,
+            )
+        }
+        PickCustomWallpaperTile(onClick = onPickCustomWallpaper)
+    }
+}
+
+/**
+ * A tile, the same size as a wallpaper thumbnail, that opens the system image picker.
+ *
+ * @param onClick Action to take when the tile is tapped.
+ */
+@Composable
+private fun PickCustomWallpaperTile(onClick: () -> Unit) {
+    Surface(
+        modifier =
+            Modifier.width(width = FirefoxTheme.layout.size.static1000)
+                .aspectRatio(WALLPAPER_THUMBNAIL_ASPECT_RATIO)
+                .debouncedClickable { onClick() }
+                .testTag(WallpaperSettingsTestTag.WALLPAPER_PICK_CUSTOM),
+        shape = MaterialTheme.shapes.small,
+        border =
+            BorderStroke(
+                width = FirefoxTheme.layout.border.heaviest,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            ),
+        shadowElevation = FirefoxTheme.layout.elevation.level2,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                painter = painterResource(iconsR.drawable.mozac_ic_plus_24),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(FirefoxTheme.layout.space.dynamic100))
+            Text(
+                text = stringResource(R.string.wallpaper_custom_choose_image),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = FirefoxTheme.typography.caption,
+            )
         }
     }
 }

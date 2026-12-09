@@ -71,6 +71,15 @@ sealed interface FenixMenuItem {
     /** The menu items added by the app that opened the current custom tab. */
     data object CustomTabAppItems : FenixMenuItem
 
+    /** A menu item allowing to download the current novel as a TXT file (YX feature). */
+    data object DownloadNovel : FenixMenuItem
+
+    /** A menu item allowing to download video / audio from the current page (YX feature). */
+    data object DownloadVideo : FenixMenuItem
+
+    /** A menu item allowing to open the YX AI assistant panel. */
+    data object AiAssistant : FenixMenuItem
+
     /** A menu item allowing to save the current webpage as a PDF. */
     data object SaveAsPdf : FenixMenuItem
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<resources>
+    <!-- Title of the "your own image" section on the wallpaper settings screen -->
+    <string name="wallpaper_custom_title">Your image</string>
+    <!-- Label of the tile that opens the system image picker to choose a custom wallpaper -->
+    <string name="wallpaper_custom_choose_image">Choose image</string>
+    <!-- Snackbar message shown when the picked image could not be saved as a wallpaper -->
+    <string name="wallpaper_custom_save_error_snackbar_message">Couldn’t save this image</string>
+</resources>

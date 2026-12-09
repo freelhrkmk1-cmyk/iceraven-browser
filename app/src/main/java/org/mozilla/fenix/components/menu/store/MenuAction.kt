@@ -240,6 +240,9 @@ sealed class MenuAction : MenuEvent {
         /** [Navigate] action dispatched when navigating to translations dialog. */
         data object Translate : Navigate()
 
+        /** [Navigate] action dispatched when navigating to the YX AI assistant dialog. */
+        data object AiAssistant : Navigate()
+
         /** [Navigate] action dispatched when navigating to the share sheet. */
         data object Share : Navigate()
 
@@ -268,6 +271,18 @@ sealed class MenuAction : MenuEvent {
 
         /** [Navigate] action dispatched when the user clicks to summarize the current page. */
         data object Summarizer : Navigate()
+
+        /**
+         * [Navigate] action dispatched when the user clicks to download the current novel as
+         * a TXT file (YX feature, see NovelDownloadMenuItemProvider).
+         */
+        data object DownloadNovel : Navigate()
+
+        /**
+         * [Navigate] action dispatched when the user clicks to download video / audio from
+         * the current page (YX feature, see MediaDownloadMenuItemProvider).
+         */
+        data object DownloadVideo : Navigate()
 
         /**
          * [Navigate] action dispatched when navigating back from the current page.

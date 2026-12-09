@@ -535,6 +535,17 @@ sealed class AppAction : Action {
         data class UpdatePrivateBrowsingLock(val isLocked: Boolean) : PrivateBrowsingLockAction()
     }
 
+    /** [AppAction]s related to the YX app lock feature. */
+    sealed class AppLockAction : AppAction() {
+
+        /**
+         * Dispatched when the app lock state should be updated.
+         *
+         * @property isLocked whether the app should be locked.
+         */
+        data class UpdateAppLock(val isLocked: Boolean) : AppLockAction()
+    }
+
     /** [AppAction]s related to the content recommendations feature. */
     sealed class ContentRecommendationsAction : AppAction() {
         /**

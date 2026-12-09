@@ -7,4 +7,5 @@ package org.mozilla.fenix.settings.wallpaper
 internal object WallpaperSettingsTestTag {
     const val WALLPAPER_THUMBNAIL_ITEM = "wallpaper.thumbnail.item"
     const val WALLPAPER_THUMBNAIL_SELECTED = "wallpaper.thumbnail.selected"
+    const val WALLPAPER_PICK_CUSTOM = "wallpaper.pick.custom"
 }

@@ -105,6 +105,7 @@ import org.mozilla.fenix.GleanMetrics.StartOnHome
 import org.mozilla.fenix.GleanMetrics.SyncAccount
 import org.mozilla.fenix.addons.ExtensionsProcessDisabledBackgroundController
 import org.mozilla.fenix.addons.ExtensionsProcessDisabledForegroundController
+import org.mozilla.fenix.addons.PreinstalledAddonsInstaller
 import org.mozilla.fenix.automation.AutomatedLaunch
 import org.mozilla.fenix.bindings.ExternalAppLinkStatusBinding
 import org.mozilla.fenix.bindings.HomepageTabBinding
@@ -116,6 +117,9 @@ import org.mozilla.fenix.browser.BrowserFragmentDirections
 import org.mozilla.fenix.browser.browsingmode.BrowsingMode
 import org.mozilla.fenix.browser.browsingmode.BrowsingModeManager
 import org.mozilla.fenix.browser.browsingmode.DefaultBrowsingModeManager
+import org.mozilla.fenix.chinese.ChineseLookupBottomSheetFragment
+import org.mozilla.fenix.chinese.ChineseLookupSelectionActionDelegate
+import org.mozilla.fenix.chinese.ChineseTapLookupController
 import org.mozilla.fenix.components.DefaultHomepageAsANewTabPreferenceRepository
 import org.mozilla.fenix.components.DefaultShortcutManagerCompatWrapper
 import org.mozilla.fenix.components.accounts.FenixFxAEntryPoint
@@ -179,6 +183,8 @@ import org.mozilla.fenix.messaging.MessageNotificationWorker
 import org.mozilla.fenix.nimbus.FxNimbus
 import org.mozilla.fenix.onboarding.ensureMarketingChannelExists
 import org.mozilla.fenix.onboarding.seedOnboardingCompletedTimestampForDebugIfNeeded
+import org.mozilla.fenix.applock.AppLockFeature
+import org.mozilla.fenix.applock.DefaultAppLockStorage
 import org.mozilla.fenix.pbmlock.DefaultPrivateBrowsingLockStorage
 import org.mozilla.fenix.pbmlock.PrivateBrowsingLockFeature
 import org.mozilla.fenix.perf.DefaultStartupPathProvider
@@ -392,6 +398,18 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
         )
     }
 
+    private val appLockFeature by lazy {
+        AppLockFeature(
+            activity = this@HomeActivity,
+            appStore = components.appStore,
+            storage =
+                DefaultAppLockStorage(
+                    preferences = components.settings.preferences,
+                    appLockPrefKey = getString(R.string.pref_key_app_lock_enabled),
+                ),
+        )
+    }
+
     private var inflater: LayoutInflater? = null
 
     private val navHost by lazy {
@@ -440,6 +458,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
 
     // Tracker for contextual menu (Copy|Search|Select all|etc...)
     private var actionMode: ActionMode? = null
+
+    // YX Chinese learning Phase 2 (tap-a-character): installs the YX Bridge for
+    // browsing tabs and shows the lookup sheet when the user taps a Chinese
+    // character. Activity-scoped; it unregisters itself when this activity dies.
+    private var chineseTapLookupController: ChineseTapLookupController? = null
 
     private val startupPathProvider: StartupPathProvider = DefaultStartupPathProvider()
     private lateinit var startupTypeTelemetry: StartupTypeTelemetry
@@ -520,6 +543,17 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
         )
 
         components.publicSuffixList.prefetch()
+
+        // YX Chinese learning Phase 2 (tap-a-character). The bridge install is
+        // async and idempotent; pages loaded afterwards get the content script,
+        // and the controller enables tap lookup per tab (see the controller).
+        chineseTapLookupController = ChineseTapLookupController(
+            engine = components.core.engine,
+            store = components.core.store,
+            dictionary = components.chineseDictionary,
+            scope = lifecycleScope,
+            onLookupRequested = ::showChineseLookup,
+        ).also { it.start() }
 
         // Changing a language on the Language screen restarts the activity, but the activity keeps
         // the old layout direction. We have to update the direction manually.
@@ -670,6 +704,7 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
             ),
             downloadSnackbar,
             privateBrowsingLockFeature,
+            appLockFeature,
             externalAppLinkStatusBinding,
             pendingExtensionUpdateBinding,
             summarizeToolbarHighlightBinding,
@@ -894,6 +929,14 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
         components.core.store.dispatch(SearchAction.RefreshSearchEnginesAction)
 
         showPendingSendToDevicesIfPossible()
+
+        // YX: install the preinstalled add-ons (uBlock Origin, TWP) in the background after
+        // startup. Delayed and off the main thread, so it never slows down app launch; if the
+        // device is offline the installer records the attempt and retries on a later launch.
+        lifecycleScope.launch(IO) {
+            delay(PreinstalledAddonsInstaller.STARTUP_DELAY_MS)
+            PreinstalledAddonsInstaller(applicationContext, components).ensureInstalled()
+        }
     }
 
     override fun onRestart() {
@@ -1244,16 +1287,20 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
                     .createView(context, attrs)
                     .apply {
                         selectionActionDelegate =
-                            DefaultSelectionActionDelegate(
-                                BrowserStoreSearchAdapter(
-                                    components.core.store,
-                                    tabId = getIntentSessionId(intent.toSafeIntent()),
+                            ChineseLookupSelectionActionDelegate(
+                                wrapped = DefaultSelectionActionDelegate(
+                                    BrowserStoreSearchAdapter(
+                                        components.core.store,
+                                        tabId = getIntentSessionId(intent.toSafeIntent()),
+                                    ),
+                                    resources = context.resources,
+                                    shareTextClicked = { share(it) },
+                                    emailTextClicked = { email(it) },
+                                    callTextClicked = { call(it) },
+                                    actionSorter = ::actionSorter,
                                 ),
-                                resources = context.resources,
-                                shareTextClicked = { share(it) },
-                                emailTextClicked = { email(it) },
-                                callTextClicked = { call(it) },
-                                actionSorter = ::actionSorter,
+                                lookupTitle = getString(R.string.chinese_lookup_action),
+                                onLookupRequested = ::showChineseLookup,
                             )
                     }
                     .asView()
@@ -1274,6 +1321,25 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
         actionMode?.finish().also { actionMode = null }
     }
 
+    /**
+     * Shows the Chinese dictionary lookup sheet for text selected with a long
+     * press (see [ChineseLookupSelectionActionDelegate]).
+     */
+    private fun showChineseLookup(selectedText: String) {
+        // The tap-a-character lookup is async (dictionary load): by the time it
+        // resolves, the activity may have saved its state (user backgrounded the
+        // app). Showing a fragment then throws, so drop the request instead.
+        if (supportFragmentManager.isStateSaved) {
+            return
+        }
+        if (supportFragmentManager.findFragmentByTag(ChineseLookupBottomSheetFragment.TAG) != null) {
+            return
+        }
+        finishActionMode()
+        ChineseLookupBottomSheetFragment.newInstance(selectedText)
+            .showNow(supportFragmentManager, ChineseLookupBottomSheetFragment.TAG)
+    }
+
     @Suppress("MagicNumber")
     // Defining the positions as constants doesn't seem super useful here.
     private fun actionSorter(actions: Array<String>): Array<String> {
@@ -1287,6 +1353,7 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
         order["org.mozilla.geckoview.PASTE"] = 5
         order["org.mozilla.geckoview.SELECT_ALL"] = 6
         order["CUSTOM_CONTEXT_MENU_SHARE"] = 7
+        order[ChineseLookupSelectionActionDelegate.ACTION_LOOKUP] = 8
 
         return actions
             .sortedBy { actionName ->

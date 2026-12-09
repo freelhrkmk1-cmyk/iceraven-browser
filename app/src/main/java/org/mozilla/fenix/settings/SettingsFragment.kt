@@ -85,6 +85,7 @@ import org.mozilla.fenix.ext.showToolbarWithIconButton
 import org.mozilla.fenix.home.maybeNavigateToSystemSetToDefaultAction
 import org.mozilla.fenix.home.maybeRequestDefaultBrowserPrompt
 import org.mozilla.fenix.nimbus.FxNimbus
+import org.mozilla.fenix.novel.NovelAdKeywordsDialogFragment
 import org.mozilla.fenix.perf.ProfilerViewModel
 import org.mozilla.fenix.perf.ProfilerViewModelFactory
 import org.mozilla.fenix.settings.account.AccountUiView
@@ -443,6 +444,11 @@ class SettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragment 
                     SettingsFragmentDirections.actionSettingsFragmentToPrivateBrowsingFragment()
                 }
 
+                // YX app lock: open the toggle screen (mirrors private browsing lock).
+                resources.getString(R.string.pref_key_app_lock) -> {
+                    SettingsFragmentDirections.actionSettingsFragmentToAppLockFragment()
+                }
+
                 resources.getString(R.string.pref_key_https_only_settings) -> {
                     SettingsFragmentDirections.actionSettingsFragmentToHttpsOnlyFragment()
                 }
@@ -562,6 +568,14 @@ class SettingsFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFragment 
 
                 resources.getString(R.string.pref_key_downloads) -> {
                     SettingsFragmentDirections.actionSettingsFragmentToOpenDownloadsSettingsFragment()
+                }
+
+                // YX novel TXT download: edit the ad-keyword list (no nav-graph destination;
+                // the editor is a dialog, so no new fragment destination is needed).
+                resources.getString(R.string.pref_key_novel_ad_keywords) -> {
+                    NovelAdKeywordsDialogFragment()
+                        .show(parentFragmentManager, NovelAdKeywordsDialogFragment.TAG)
+                    null
                 }
 
                 resources.getString(R.string.pref_key_firefox_labs) -> {

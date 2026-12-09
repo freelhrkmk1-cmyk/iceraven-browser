@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings for the YX novel TXT download feature (Lấy truyện TXT).
+  Per-feature file: do not move these into the shared strings.xml.
+  UI language is Vietnamese (see SPEC.md).
+-->
+<resources>
+    <!-- Browser menu -->
+    <string name="novel_download_menu_title">Tải truyện TXT</string>
+    <string name="novel_download_menu_summary">Tải truyện đang đọc thành file TXT</string>
+
+    <!-- Download dialog -->
+    <string name="novel_download_dialog_title">Tải truyện TXT</string>
+    <string name="novel_download_novel_title">Tên truyện</string>
+    <string name="novel_download_status_idle">Đang chuẩn bị…</string>
+    <string name="novel_download_status_installing">Đang bật cầu nối trình duyệt…</string>
+    <string name="novel_download_status_scanning">Đang quét danh sách chương…</string>
+    <string name="novel_download_status_scan_ready">Tìm thấy %1$d chương</string>
+    <string name="novel_download_status_scan_empty">Không tìm thấy danh sách chương ở trang này. Hãy mở trang mục lục rồi thử lại.</string>
+    <string name="novel_download_status_fetching">Đang tải chương %1$d/%2$d…</string>
+    <string name="novel_download_status_assembling">Đang ghép file TXT…</string>
+    <string name="novel_download_status_done">Đã lưu: %1$s</string>
+    <string name="novel_download_status_done_missing">Đã lưu: %1$s (thiếu %2$d chương)</string>
+    <string name="novel_download_status_error">Lỗi: %1$s</string>
+    <string name="novel_download_scope_all">Tải tất cả chương</string>
+    <string name="novel_download_scope_range">Tải theo khoảng</string>
+    <string name="novel_download_scope_current">Chỉ chương hiện tại</string>
+    <string name="novel_download_range_from">Từ chương</string>
+    <string name="novel_download_range_to">Đến chương</string>
+    <string name="novel_download_start">Bắt đầu tải</string>
+    <string name="novel_download_close">Đóng</string>
+    <string name="novel_download_manage_keywords">Từ khoá quảng cáo…</string>
+    <string name="novel_download_range_invalid">Khoảng chương không hợp lệ (1–%1$d).</string>
+    <string name="novel_download_no_tab">Không tìm thấy tab đang mở.</string>
+    <string name="novel_download_not_http">Chỉ tải được truyện trên trang web (http/https).</string>
+    <string name="novel_download_login_required">Chương này cần đăng nhập / trả phí nên không tải được.</string>
+    <string name="novel_download_timeout">Hết thời gian chờ trang truyện, hãy thử lại.</string>
+
+    <!-- Ad keywords editor -->
+    <string name="novel_keywords_dialog_title">Từ khoá quảng cáo</string>
+    <string name="novel_keywords_dialog_hint">Mỗi dòng một từ khoá. Dòng nào trong truyện chứa từ khoá sẽ bị bỏ khi xuất TXT.</string>
+    <string name="novel_keywords_dialog_edit_hint">Ví dụ:\n笔趣阁\nQuảng cáo\nChương sau</string>
+    <string name="novel_keywords_save">Lưu</string>
+    <string name="novel_keywords_cancel">Huỷ</string>
+    <string name="novel_keywords_reset">Về mặc định</string>
+    <string name="novel_keywords_saved">Đã lưu danh sách từ khoá</string>
+
+    <!-- Settings entry (preference key + row in Cài đặt) -->
+    <string name="pref_key_novel_ad_keywords">pref_key_novel_ad_keywords</string>
+    <string name="preferences_novel_ad_keywords">Từ khoá quảng cáo (tải truyện)</string>
+    <string name="preferences_novel_ad_keywords_summary">Dòng chứa từ khoá sẽ bị bỏ khi tải truyện TXT</string>
+
+    <!-- Worker notification -->
+    <string name="novel_download_notification_channel">Tải truyện</string>
+    <string name="novel_download_notification_done">Đã tải xong truyện: %1$s</string>
+    <string name="novel_download_notification_failed">Tải truyện thất bại: %1$s</string>
+</resources>

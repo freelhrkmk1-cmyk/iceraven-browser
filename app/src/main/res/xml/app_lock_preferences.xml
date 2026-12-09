@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <SwitchPreferenceCompat
+        android:defaultValue="false"
+        android:key="pref_key_app_lock_enabled"
+        android:summary="@string/preferences_app_lock_summary"
+        android:title="@string/preferences_app_lock_title" />
+    <Preference
+        android:key="@string/pref_key_app_lock_device_feature_enabled"
+        android:title="@string/app_lock_device_feature_disabled" />
+</PreferenceScreen>

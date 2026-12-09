@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings for the YX media/video download feature (Tải video, IDM-style).
+  Per-feature file: do not move these into the shared strings.xml.
+  UI language is Vietnamese (see SPEC.md).
+-->
+<resources>
+    <!-- Browser menu + long-press -->
+    <string name="media_download_menu_title">Tải video</string>
+    <string name="media_download_menu_summary">Tải video / nhạc ở trang đang mở</string>
+    <string name="media_download_context_title">Tải video (YX)</string>
+
+    <!-- Download dialog -->
+    <string name="media_download_dialog_title">Tải video</string>
+    <string name="media_download_status_idle">Đang chuẩn bị…</string>
+    <string name="media_download_status_installing">Đang bật cầu nối trình duyệt…</string>
+    <string name="media_download_status_scanning">Đang quét video / nhạc trên trang…</string>
+    <string name="media_download_status_scan_ready">Tìm thấy %1$d mục</string>
+    <string name="media_download_status_scan_empty">Không tìm thấy video / nhạc ở trang này. Hãy dán link vào ô bên dưới.</string>
+    <string name="media_download_status_loading_formats">Đang lấy danh sách chất lượng… (link khó có thể mất 10–20 giây)</string>
+    <string name="media_download_status_formats_ready">Chọn chất lượng để tải:</string>
+    <string name="media_download_status_downloading">Đang tải…</string>
+    <string name="media_download_status_paused">Đã tạm dừng — bấm Tiếp tục để tải tiếp.</string>
+    <string name="media_download_status_finishing">Đang xử lý file…</string>
+    <string name="media_download_status_done">Đã lưu: %1$s</string>
+    <string name="media_download_status_done_kept_original">Đã lưu: %1$s (giữ file gốc — máy không đổi được sang 360p H.265)</string>
+    <string name="media_download_status_error">Lỗi: %1$s</string>
+    <string name="media_download_progress_text">%1$s / %2$s (%3$d%%)</string>
+    <string name="media_download_media_video">Video</string>
+    <string name="media_download_media_audio">Âm thanh</string>
+    <string name="media_download_media_file">Tệp</string>
+    <string name="media_download_media_manifest">Luồng (HLS/DASH)</string>
+    <string name="media_download_media_blob">Video trên trang (cần yt-dlp)</string>
+
+    <string name="media_download_format_direct">Tệp gốc (tải trực tiếp)</string>
+    <string name="media_download_start">Tải xuống</string>
+    <string name="media_download_pause">Tạm dừng</string>
+    <string name="media_download_resume">Tiếp tục</string>
+    <string name="media_download_close">Đóng</string>
+    <string name="media_download_no_selection">Hãy chọn một mục trước.</string>
+    <string name="media_download_manual_url_hint">Dán link YouTube / TikTok / Facebook / mp4…</string>
+    <string name="media_download_manual_url_button">Lấy link</string>
+
+    <string name="media_download_no_tab">Không tìm thấy tab đang mở.</string>
+    <string name="media_download_not_http">Chỉ tải được video trên trang web (http/https).</string>
+    <string name="media_download_timeout">Hết thời gian chờ trang web, hãy thử lại.</string>
+    <string name="media_download_no_formats">Không lấy được định dạng của link này.</string>
+    <string name="media_download_ytdlp_failed">Không tải được link này (link không hỗ trợ hoặc cần đăng nhập).</string>
+
+    <!-- Worker notification -->
+    <string name="media_download_notification_channel">Tải video</string>
+    <string name="media_download_notification_downloading">Đang tải video…</string>
+    <string name="media_download_notification_progress">%1$s / %2$s</string>
+    <string name="media_download_notification_done">Đã tải xong video: %1$s</string>
+    <string name="media_download_notification_failed">Tải video thất bại: %1$s</string>
+    <string name="media_download_notification_kept_original">Đã lưu file gốc (máy không đổi được sang 360p H.265)</string>
+</resources>

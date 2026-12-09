@@ -44,6 +44,7 @@ import org.mozilla.fenix.components.usecases.FenixBrowserUseCases
 import org.mozilla.fenix.components.usecases.ShareUseCases
 import org.mozilla.fenix.ext.components
 import org.mozilla.fenix.home.mars.MARSUseCases
+import org.mozilla.fenix.applock.AppLockUseCases
 import org.mozilla.fenix.pbmlock.PrivateBrowsingLockUseCases
 import org.mozilla.fenix.perf.StrictModeManager
 import org.mozilla.fenix.settings.downloads.DownloadLocationManager
@@ -188,6 +189,10 @@ class UseCases(
 
     val privateBrowsingLockUseCases by lazy {
         PrivateBrowsingLockUseCases(appStore.value)
+    }
+
+    val appLockUseCases by lazy {
+        AppLockUseCases(appStore.value)
     }
 
     companion object {

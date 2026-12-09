@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+   - License, v. 2.0. If a copy of the MPL was not distributed with this
+   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
+<resources>
+    <!-- Preference keys for the YX app lock feature. Not translatable. -->
+    <string name="pref_key_app_lock" translatable="false">pref_key_app_lock</string>
+    <string name="pref_key_app_lock_enabled" translatable="false">pref_key_app_lock_enabled</string>
+    <string name="pref_key_app_lock_device_feature_enabled" translatable="false">pref_key_app_lock_device_feature_enabled</string>
+
+    <!-- App lock (YX feature, not upstream Fenix). -->
+    <string name="app_lock_title">Unlock YX</string>
+    <string name="app_lock_subtitle">Verify it\'s you to open the browser</string>
+    <string name="app_lock_unlock">Unlock</string>
+    <string name="app_lock_enable">Enable app lock</string>
+    <string name="app_lock_disable">Disable app lock</string>
+    <string name="preferences_app_lock_title">App lock</string>
+    <string name="preferences_app_lock_summary">Require face, fingerprint or device PIN to open YX</string>
+    <string name="app_lock_device_feature_disabled">Set up screen lock to use app lock</string>
+</resources>

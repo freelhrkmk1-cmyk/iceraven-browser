@@ -216,6 +216,15 @@ class MenuTelemetryMiddleware<S : State, A : Action>(private val accessPoint: Me
                 Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = action.entryPoint.telemetryName))
             }
 
+            MenuAction.Navigate.DownloadNovel ->
+                Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "download_novel_txt"))
+
+            MenuAction.Navigate.DownloadVideo ->
+                Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "download_video"))
+
+            MenuAction.Navigate.AiAssistant ->
+                Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "ai_assistant"))
+
             MenuAction.Navigate.Summarizer,
             MenuAction.InitAction,
             is MenuAction.CustomMenuItemAction,

@@ -23,6 +23,7 @@ import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mozilla.fenix.addons.ExtensionsMenuItemProvider
+import org.mozilla.fenix.ai.AiMenuItemProvider
 import org.mozilla.fenix.bookmarks.BookmarkMenuItemProvider
 import org.mozilla.fenix.bookmarks.BookmarksScreenMenuItemProvider
 import org.mozilla.fenix.browser.BackMenuItemProvider
@@ -49,6 +50,8 @@ import org.mozilla.fenix.home.CustomizeHomepageMenuItemProvider
 import org.mozilla.fenix.home.topsites.ShortcutMenuItemProvider
 import org.mozilla.fenix.ipprotection.VpnMenuItemProvider
 import org.mozilla.fenix.library.history.HistoryMenuItemProvider
+import org.mozilla.fenix.downloads2.MediaDownloadMenuItemProvider
+import org.mozilla.fenix.novel.NovelDownloadMenuItemProvider
 import org.mozilla.fenix.pdf.SaveAsPdfMenuItemProvider
 import org.mozilla.fenix.print.PrintMenuItemProvider
 import org.mozilla.fenix.settings.SettingsMenuItemProvider
@@ -188,6 +191,9 @@ class MenuItemProvidersFactoryTest {
             FenixMenuItem.OpenInFirefox::class to OpenInFirefoxMenuItemProvider::class,
             FenixMenuItem.CustomTabAppItems::class to CustomTabAppMenuItemProvider::class,
             FenixMenuItem.SaveAsPdf::class to SaveAsPdfMenuItemProvider::class,
+            FenixMenuItem.DownloadNovel::class to NovelDownloadMenuItemProvider::class,
+            FenixMenuItem.DownloadVideo::class to MediaDownloadMenuItemProvider::class,
+            FenixMenuItem.AiAssistant::class to AiMenuItemProvider::class,
             FenixMenuItem.Print::class to PrintMenuItemProvider::class,
             FenixMenuItem.MozillaAccount::class to MozillaAccountMenuItemProvider::class,
             FenixMenuItem.CustomizeHomepage::class to CustomizeHomepageMenuItemProvider::class,

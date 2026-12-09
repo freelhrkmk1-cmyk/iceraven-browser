@@ -87,6 +87,8 @@ import org.mozilla.fenix.ext.nav
 import org.mozilla.fenix.ext.openSetDefaultBrowserOption
 import org.mozilla.fenix.ext.requireComponents
 import org.mozilla.fenix.ipprotection.ui.IPProtectionSnackbarBinding
+import org.mozilla.fenix.downloads2.MediaDownloadDialogFragment
+import org.mozilla.fenix.novel.NovelDownloadDialogFragment
 import org.mozilla.fenix.snackbar.FenixSnackbarDelegate
 import org.mozilla.fenix.theme.FirefoxTheme
 import org.mozilla.fenix.translations.TranslationsEnabledSettings
@@ -385,6 +387,17 @@ class MenuFragment : BottomSheetDialogFragment() {
             setAsDefaultBrowserDelegate = activity::openSetDefaultBrowserOption,
             menuViewScope = viewLifecycleOwner.lifecycle.coroutineScope,
             applicationScope = components.applicationScope,
+            // YX novel TXT download: the provider dismisses the menu first, then this
+            // opens the download dialog for the tab the menu was opened from.
+            onDownloadNovelRequested = { tabId ->
+                NovelDownloadDialogFragment.newInstance(tabId)
+                    .show(parentFragmentManager, NovelDownloadDialogFragment.TAG)
+            },
+            // YX media download: same pattern for "Tải video".
+            onDownloadVideoRequested = { tabId ->
+                MediaDownloadDialogFragment.newInstance(tabId)
+                    .show(parentFragmentManager, MediaDownloadDialogFragment.TAG)
+            },
         )
     }
 

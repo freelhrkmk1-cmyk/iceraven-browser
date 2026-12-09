@@ -142,13 +142,18 @@ class WallpapersUseCases(
                     ?: Wallpaper.getCurrentWallpaperFromSettings(settings)
                     ?: Wallpaper.Default
 
+            // The user-picked custom wallpaper is stored locally and never appears in the remote
+            // metadata, so include it explicitly when its files exist on disk.
+            val customWallpaper =
+                if (fileManager.wallpaperImagesExist(Wallpaper.Custom)) Wallpaper.Custom else null
+
             // Dispatching this early will make it accessible to the home screen ASAP. This may have
             // been dispatched by FetchCurrentWallpaperUseCase, but this could include additional metadata.
             appStore.dispatch(AppAction.WallpaperAction.UpdateCurrentWallpaper(currentWallpaper))
 
             fileManager.clean(
                 currentWallpaper,
-                possibleWallpapers,
+                possibleWallpapers + listOfNotNull(customWallpaper),
             )
 
             val wallpapersWithUpdatedThumbnailState = possibleWallpapers.map { wallpaper ->
@@ -156,7 +161,8 @@ class WallpapersUseCases(
                 wallpaper.copy(thumbnailFileState = result)
             }
 
-            val defaultIncluded = defaultWallpapers + wallpapersWithUpdatedThumbnailState
+            val defaultIncluded =
+                defaultWallpapers + wallpapersWithUpdatedThumbnailState + listOfNotNull(customWallpaper)
             appStore.dispatch(AppAction.WallpaperAction.UpdateAvailableWallpapers(defaultIncluded))
         }
 

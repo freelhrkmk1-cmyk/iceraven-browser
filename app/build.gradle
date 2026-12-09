@@ -664,16 +664,24 @@ dependencies {
     implementation libs.androidx.navigation3.ui
     implementation libs.androidx.paging
     implementation libs.androidx.preference
+    implementation libs.androidx.security.crypto
     implementation libs.androidx.profileinstaller
     implementation libs.androidx.recyclerview
     implementation libs.androidx.swiperefreshlayout
     implementation libs.androidx.transition
     implementation libs.androidx.viewpager2
     implementation libs.androidx.work.runtime
+    implementation libs.androidx.media3.transformer
+    // YX media download: yt-dlp for hard links (YouTube / TikTok / Facebook).
+    // junkfood02 fork on Maven Central; the ffmpeg module is what yt-dlp uses to
+    // merge separate video+audio streams (remux, no re-encode).
+    implementation libs.youtubedl.android
+    implementation libs.youtubedl.android.ffmpeg
     implementation libs.google.material
     implementation libs.kotlinx.coroutines
     implementation libs.kotlinx.serialization.json
     implementation libs.mozilla.glean
+    implementation libs.okhttp
     implementation libs.protobuf.javalite
     implementation libs.sentry
     implementation libs.androidx.documentfile
@@ -752,7 +760,7 @@ dependencies {
     constraints {
         // Various AndroidX dependencies pull in 1.1.1 transitively; OkHttp 5 requires 1.2.0.
         implementation(libs.androidx.startup.runtime)
-        // okhttp is test-only; prevents older releases being resolved on the main classpath.
+        // OkHttp is now also a main dependency (AI chat client); keep okio aligned on the main classpath.
         implementation(libs.okio)
         // espresso-contrib pulls hamcrest 2.2 only at runtime; align the test compile classpath to match.
         androidTestImplementation(libs.hamcrest.core)

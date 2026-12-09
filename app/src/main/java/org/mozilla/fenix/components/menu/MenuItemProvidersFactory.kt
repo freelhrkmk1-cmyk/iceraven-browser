@@ -18,6 +18,7 @@ import mozilla.components.feature.top.sites.PinnedSiteStorage
 import mozilla.components.service.fxa.store.SyncStore
 import org.mozilla.fenix.R
 import org.mozilla.fenix.addons.ExtensionsMenuItemProvider
+import org.mozilla.fenix.ai.AiMenuItemProvider
 import org.mozilla.fenix.bookmarks.BookmarkMenuItemProvider
 import org.mozilla.fenix.bookmarks.BookmarksScreenMenuItemProvider
 import org.mozilla.fenix.browser.BackMenuItemProvider
@@ -45,6 +46,8 @@ import org.mozilla.fenix.home.CustomizeHomepageMenuItemProvider
 import org.mozilla.fenix.home.topsites.ShortcutMenuItemProvider
 import org.mozilla.fenix.ipprotection.VpnMenuItemProvider
 import org.mozilla.fenix.library.history.HistoryMenuItemProvider
+import org.mozilla.fenix.downloads2.MediaDownloadMenuItemProvider
+import org.mozilla.fenix.novel.NovelDownloadMenuItemProvider
 import org.mozilla.fenix.pdf.SaveAsPdfMenuItemProvider
 import org.mozilla.fenix.print.PrintMenuItemProvider
 import org.mozilla.fenix.settings.SettingsMenuItemProvider
@@ -94,6 +97,12 @@ class MenuItemProvidersFactory(
     private val setAsDefaultBrowserDelegate: () -> Unit,
     private val menuViewScope: CoroutineScope,
     private val applicationScope: CoroutineScope,
+    // YX novel TXT download: invoked with the current tab id when the user taps
+    // "Tải truyện TXT". Defaults to no-op so the customize-menu preview (which has no
+    // tab to download from) and tests keep working without a callback.
+    private val onDownloadNovelRequested: (tabId: String) -> Unit = {},
+    // YX media download: same pattern for "Tải video".
+    private val onDownloadVideoRequested: (tabId: String) -> Unit = {},
 ) {
 
     /** Build a [MenuItemProvider] for the given [FenixMenuItem]. */
@@ -293,6 +302,24 @@ class MenuItemProvidersFactory(
                     target = target,
                     saveToPdf = useCases.sessionUseCases.saveToPdf,
                 )
+
+            FenixMenuItem.DownloadNovel ->
+                NovelDownloadMenuItemProvider(
+                    browserStore = browserStore,
+                    target = target,
+                    onDownloadNovelRequested = onDownloadNovelRequested,
+                    scope = menuViewScope,
+                )
+
+            FenixMenuItem.DownloadVideo ->
+                MediaDownloadMenuItemProvider(
+                    browserStore = browserStore,
+                    target = target,
+                    onDownloadVideoRequested = onDownloadVideoRequested,
+                    scope = menuViewScope,
+                )
+
+            FenixMenuItem.AiAssistant -> AiMenuItemProvider()
 
             FenixMenuItem.Print ->
                 PrintMenuItemProvider(

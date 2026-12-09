@@ -8,6 +8,7 @@ import androidx.annotation.VisibleForTesting
 import mozilla.components.lib.crash.store.CrashAction
 import mozilla.components.lib.crash.store.crashReducer
 import org.mozilla.fenix.components.AppStore
+import org.mozilla.fenix.components.appstate.applock.AppLockReducer
 import org.mozilla.fenix.components.appstate.blockedtrackers.BlockedTrackersStateReducer
 import org.mozilla.fenix.components.appstate.lens.LensReducer
 import org.mozilla.fenix.components.appstate.powersavingmode.PowerSavingModeReducer
@@ -249,6 +250,8 @@ internal object AppStoreReducer {
                 state.copy(snackbarState = SnackbarState.CannotOpenFileError(action.downloadState))
 
             is AppAction.PrivateBrowsingLockAction -> PrivateBrowsingLockReducer.reduce(state, action)
+
+            is AppAction.AppLockAction -> AppLockReducer.reduce(state, action)
 
             is AppAction.LensAction -> LensReducer.reduce(state, action)
 

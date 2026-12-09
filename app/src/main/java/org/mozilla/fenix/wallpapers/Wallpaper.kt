@@ -61,6 +61,7 @@ data class Wallpaper(
         const val FIREFOX_COLLECTION = "firefox"
         const val DEFAULT = "default"
         const val EDGE_TO_EDGE = "edge-to-edge"
+        const val CUSTOM = "custom"
 
         private val localWallpapers = listOf(DEFAULT, EDGE_TO_EDGE)
 
@@ -117,6 +118,35 @@ data class Wallpaper(
                 textColor = null,
                 cardColorLight = null,
                 cardColorDark = null,
+                thumbnailFileState = ImageFileState.Downloaded,
+                assetsFileState = ImageFileState.Downloaded,
+            )
+        val CustomCollection =
+            Collection(
+                name = CUSTOM,
+                heading = null,
+                description = null,
+                learnMoreUrl = null,
+                availableLocales = null,
+                startDate = null,
+                endDate = null,
+            )
+
+        /**
+         * The user-picked custom wallpaper. Its image files are written by [CustomWallpaperManager]
+         * to the same on-disk layout as downloaded wallpapers (`wallpapers/custom/{portrait,
+         * landscape, thumbnail}.png`). White text and dark translucent cards are used because the
+         * image is always shown under a dark scrim (see WallpaperBackground), so any image stays
+         * readable. The colors must be non-zero so [getCurrentWallpaperFromSettings] can restore
+         * this wallpaper from Settings after a restart.
+         */
+        val Custom =
+            Wallpaper(
+                name = CUSTOM,
+                collection = CustomCollection,
+                textColor = 0xFFFFFFFF,
+                cardColorLight = 0xCC222222,
+                cardColorDark = 0xCC222222,
                 thumbnailFileState = ImageFileState.Downloaded,
                 assetsFileState = ImageFileState.Downloaded,
             )

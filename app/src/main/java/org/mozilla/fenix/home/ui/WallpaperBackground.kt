@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -60,15 +61,30 @@ fun WallpaperBackground(
     }
 
     bitmap?.let {
-        Image(
-            bitmap = it.asImageBitmap(),
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.BottomStart,
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            Image(
+                bitmap = it.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.BottomStart,
+            )
+            // A user-picked photo can be bright or busy, so dim it behind the home content to
+            // keep the text and cards drawn over it readable.
+            if (wallpaper.name == Wallpaper.CUSTOM) {
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = CUSTOM_WALLPAPER_SCRIM_ALPHA)),
+                )
+            }
+        }
     }
 }
+
+/** Opacity of the dark scrim drawn over a user-picked custom wallpaper. */
+private const val CUSTOM_WALLPAPER_SCRIM_ALPHA = 0.4f
 
 @Composable
 private fun EdgeToEdgeGradient() {

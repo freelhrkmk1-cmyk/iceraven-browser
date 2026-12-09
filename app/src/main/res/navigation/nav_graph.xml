@@ -707,6 +707,13 @@
             app:popEnterAnim="@anim/slide_in_left"
             app:popExitAnim="@anim/slide_out_right" />
         <action
+            android:id="@+id/action_settingsFragment_to_appLockFragment"
+            app:destination="@id/appLockFragment"
+            app:enterAnim="@anim/slide_in_right"
+            app:exitAnim="@anim/slide_out_left"
+            app:popEnterAnim="@anim/slide_in_left"
+            app:popExitAnim="@anim/slide_out_right" />
+        <action
             android:id="@+id/action_settingsFragment_to_httpsOnlyFragment"
             app:destination="@id/httpsOnlyFragment"
             app:enterAnim="@anim/slide_in_right"
@@ -1157,6 +1164,10 @@
             app:argType="string"
             app:nullable="true" />
     </fragment>
+    <fragment
+        android:id="@+id/appLockFragment"
+        android:name="org.mozilla.fenix.applock.AppLockFragment"
+        android:label="@string/preferences_app_lock_title" />
     <fragment
         android:id="@+id/httpsOnlyFragment"
         android:name="org.mozilla.fenix.settings.HttpsOnlyFragment"
@@ -1930,8 +1941,25 @@
       <action
         android:id="@+id/action_menuFragment_to_customizeMenuFragment"
         app:destination="@id/customizeMenuFragment" />
+
+      <action
+        android:id="@+id/action_menuFragment_to_aiDialogFragment"
+        app:destination="@id/aiDialogFragment" />
     </dialog>
   </navigation>
+
+    <dialog
+      android:id="@+id/aiDialogFragment"
+      android:name="org.mozilla.fenix.ai.AiDialogFragment">
+      <action
+        android:id="@+id/action_aiDialogFragment_to_aiSettingsFragment"
+        app:destination="@id/aiSettingsFragment" />
+    </dialog>
+
+    <fragment
+      android:id="@+id/aiSettingsFragment"
+      android:name="org.mozilla.fenix.ai.AiSettingsFragment"
+      android:label="@string/ai_settings_title" />
 
     <fragment
       android:id="@+id/customizeMenuFragment"
