@@ -116,6 +116,7 @@ import org.mozilla.fenix.components.appstate.AppAction
 import org.mozilla.fenix.components.initializeGlean
 import org.mozilla.fenix.components.metrics.MozillaProductDetector
 import org.mozilla.fenix.components.startMetricsIfEnabled
+import org.mozilla.fenix.crashes.YxCrashLogHandler
 import org.mozilla.fenix.experiments.maybeFetchExperiments
 import org.mozilla.fenix.ext.application
 import org.mozilla.fenix.ext.components
@@ -199,6 +200,10 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
     protected val ioDispatcher = Dispatchers.IO
 
     override fun onCreate() {
+        // Install the YX crash log first, before any other initialization, so a
+        // crash during startup is recorded too. It chains to the previously
+        // installed handler, so Mozilla crash reporting is unaffected.
+        YxCrashLogHandler.install(this)
         super.onCreate()
         initializeFenixProcess()
     }
