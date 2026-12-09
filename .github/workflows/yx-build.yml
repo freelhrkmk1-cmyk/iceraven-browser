@@ -6,10 +6,16 @@
 #  - trigger is workflow_dispatch only (manual, no accidental runs)
 #  - NO "Replace strings" sed step: it would brand the app Iceraven; the YX
 #    strings/icons are already committed in the tree (see fallback guide)
-#  - NO signing step: app/build.gradle signs forkRelease with the debug
-#    keystore already (line ~200), so the APK is installable as built
-#  - build flags match the local command: -PdisableOptimization (no R8,
-#    Li approved dropping R8) -x lintVitalForkRelease --max-workers=1
+#  - NO signing step in CI: upstream signs release builds in a separate
+#    service, and the debug-signing block in releaseTemplate is commented
+#    out, so forkRelease builds UNSIGNED (files end -unsigned.apk).
+#    Sign the downloaded APK locally with the YX release keystore
+#    (workspace/yx-browser/signing/yx-release.keystore) before delivery.
+#  - build flags match the local command: -PdisableOptimization was meant to
+#    skip R8, but in CI the property does not reach the app subproject, so
+#    R8/resource shrinking still runs. That is fine here: the GitHub runner
+#    has 16 GB RAM and the build finishes in ~20 min, and the APK is
+#    smaller. Do not "fix" this by editing upstream build.gradle.
 #  - VERSION_NAME is fixed to YX-1.0: a fresh fork has no tags, so
 #    `git describe --tags` (upstream's way) would come back empty
 name: YX Build
@@ -62,7 +68,8 @@ jobs:
       - name: Upload arm64 APK
         uses: actions/upload-artifact@v7
         with:
-          path: gradle/build/app/outputs/apk/forkRelease/app-arm64-v8a-forkRelease.apk
+          # forkRelease builds unsigned; the real file name carries -unsigned
+          path: gradle/build/app/outputs/apk/forkRelease/app-arm64-v8a-forkRelease-unsigned.apk
           name: YX-1.0-arm64-v8a.apk
 
       - name: Upload all APKs
