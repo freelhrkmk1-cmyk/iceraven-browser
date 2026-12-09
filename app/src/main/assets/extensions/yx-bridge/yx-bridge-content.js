@@ -5,8 +5,32 @@
 /* YX Bridge content script.
  *
  * Shared dispatcher + novel TXT extraction. Runs in every http(s) page
- * (content_scripts, document_idle) but does NOTHING until the native side
- * sends a request over the "yxNovel" native port.
+ * (content_scripts, document_idle, all_frames) but does NOTHING until the
+ * native side sends a request over the "yxNovel" native port.
+ *
+ * MULTI-FRAME (important): the manifest sets "all_frames": true, so this
+ * script runs in the top frame AND in every iframe (e.g. the video player
+ * on hoathinh3d.si lives in an iframe). But the native side can only send
+ * to ONE port per tab: mozilla-components keeps a single stored port per
+ * (port name, session), and each frame that connects OVERWRITES it, so the
+ * stored port is whichever frame connected last — usually an iframe, almost
+ * never reliably the top frame. Incoming messages, on the other hand, reach
+ * the native router from EVERY frame (the message delegate is session-level).
+ *
+ * So a request the native side sends may land in ANY frame. To make sure
+ * it reaches the frame that can answer it, every frame that receives a
+ * request FANS IT OUT across the whole frame tree with window.postMessage
+ * (parent + every child <iframe>), once per requestId — see forwardRequest.
+ * Then each frame acts only if its role allows it:
+ *   - yx.scanMedia: EVERY frame scans its own document and replies with
+ *     its own media (the native side merges the replies).
+ *   - yx.scan / yx.fetchChapter / yx.extractCurrent: TOP FRAME ONLY — the
+ *     chapter list and chapter text live in the top document, and letting
+ *     every frame fetch the same chapter would interleave duplicate chunks.
+ *   - yx.charTapEnable / yx.charTapDisable: every frame installs/removes
+ *     its own tap listener (taps inside iframes report too).
+ * Replies carry `top` (and `frameUrl` for media) so the native side can
+ * tell which frame answered.
  *
  * Message protocol (full spec: YX_BRIDGE_PROTOCOL.md in the yxbridge package):
  *   - Every message is a JSON object with a `type` field ("yx.*") and a
@@ -20,7 +44,11 @@
  * The script stays inert until the native side talks to it: on connect it only
  * sends one tiny `yx.ready` hello (no DOM reads/writes, no network). The
  * tap-a-character click listener (Phase 2, see below) is installed only after
- * the native side sends `yx.charTapEnable`.
+ * the native side sends `yx.charTapEnable`. The floating video download button
+ * (see "Floating download button" below) is the one deliberate exception: it is
+ * a DOM element the script owns, shown only while a video is visible, and it
+ * only observes page mutations — it never reads page text or sends anything
+ * until the user taps it.
  *
  * All fetching uses fetch(url, { credentials: "include" }) inside the page,
  * so chapters the user is logged in for can be read. Nothing is sent to any
@@ -33,7 +61,82 @@
   var CHUNK_SIZE = 48 * 1024; // native port messages stay small; chapters are chunked.
   var MAX_FOLLOW_PAGES = 10; // max "next page" hops inside one multi-page chapter.
 
+  // True only in the top-level document. window.top is readable cross-origin
+  // (the comparison itself never throws); an opaque-origin iframe still gets
+  // a correct false here.
+  var IS_TOP = window === window.top;
+
   var port = null;
+
+  /* ------------------------------------------------------------------ */
+  /* Frame fan-out                                                       */
+  /*                                                                     */
+  /* The native side's message reaches exactly one frame (see the header: */
+  /* one stored port per tab, last frame to connect wins). That frame    */
+  /* must spread the request across the whole frame tree, or a request   */
+  /* that lands in an ad iframe would never reach the player iframe or   */
+  /* the top frame. window.postMessage works cross-origin in both        */
+  /* directions (child -> parent, parent -> child iframe), and every     */
+  /* frame runs this same script, so one fan-out covers the whole tree:  */
+  /* each frame forwards once per requestId, then acts per its role.     */
+  /* The `seenRequests` guard stops loops (parent <-> child) and         */
+  /* duplicate handling when a frame hears the same request twice.       */
+  /* ------------------------------------------------------------------ */
+
+  var SEEN_REQUESTS_MAX = 100;
+  var seenRequests = {};
+
+  function markSeen(requestId) {
+    if (!requestId || seenRequests[requestId]) {
+      return false;
+    }
+    seenRequests[requestId] = true;
+    var keys = Object.keys(seenRequests);
+    if (keys.length > SEEN_REQUESTS_MAX) {
+      delete seenRequests[keys[0]];
+    }
+    return true;
+  }
+
+  function forwardRequest(message) {
+    // Spread a copy to the parent (climbs toward the top frame) and to
+    // every child <iframe> (fans down). Each frame that gets a copy
+    // forwards it further, so the whole tree is covered from any start.
+    var out = { yxBridgeForward: true, type: message.type, requestId: message.requestId };
+    if (message.url) {
+      out.url = message.url;
+    }
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(out, "*");
+      }
+    } catch (e) {
+      /* posting to the parent is allowed cross-origin; ignore failures. */
+    }
+    try {
+      var frames = document.querySelectorAll("iframe");
+      for (var i = 0; i < frames.length; i++) {
+        try {
+          var cw = frames[i].contentWindow;
+          if (cw) {
+            cw.postMessage(out, "*");
+          }
+        } catch (e) {
+          /* ignore one bad iframe */
+        }
+      }
+    } catch (e) {
+      /* ignore */
+    }
+  }
+
+  function onForwardedMessage(event) {
+    var data = event && event.data;
+    if (!data || data.yxBridgeForward !== true || typeof data.type !== "string") {
+      return;
+    }
+    dispatchRequest(data);
+  }
 
   /* ------------------------------------------------------------------ */
   /* Port plumbing                                                       */
@@ -69,18 +172,57 @@
   }
 
   function onNativeMessage(message) {
+    dispatchRequest(message);
+  }
+
+  // One entry point for requests from EITHER source: the native port
+  // (onNativeMessage) or a forwarded copy from another frame
+  // (onForwardedMessage). A request is handled at most once per frame:
+  // the first arrival marks it seen, fans it out, and acts on it; any
+  // later copy (looping back from a parent/child) is dropped.
+  function dispatchRequest(message) {
     if (!message || typeof message.type !== "string") {
       return;
     }
+    var requestId = message.requestId;
     switch (message.type) {
       case "yx.scan":
-        handleScan(message.requestId);
+      case "yx.fetchChapter":
+      case "yx.extractCurrent":
+      case "yx.scanMedia":
+      case "yx.charTapEnable":
+      case "yx.charTapDisable":
+      case "yx.ping":
+        if (!markSeen(requestId)) {
+          return;
+        }
+        forwardRequest(message);
+        handleRequestLocally(message);
+        break;
+      default:
+        fail(requestId, "unknown_type", "Unsupported message type: " + message.type);
+    }
+  }
+
+  // Acts on a request in THIS frame, per the frame-role rules (see the
+  // header). Novel requests run in the top frame only; media scans and
+  // tap listeners run in every frame.
+  function handleRequestLocally(message) {
+    switch (message.type) {
+      case "yx.scan":
+        if (IS_TOP) {
+          handleScan(message.requestId);
+        }
         break;
       case "yx.fetchChapter":
-        handleFetchChapter(message.requestId, message.url);
+        if (IS_TOP) {
+          handleFetchChapter(message.requestId, message.url);
+        }
         break;
       case "yx.extractCurrent":
-        handleExtractCurrent(message.requestId);
+        if (IS_TOP) {
+          handleExtractCurrent(message.requestId);
+        }
         break;
       case "yx.scanMedia":
         handleScanMedia(message.requestId);
@@ -94,8 +236,6 @@
       case "yx.ping":
         post({ type: "yx.pong", requestId: message.requestId });
         break;
-      default:
-        fail(message.requestId, "unknown_type", "Unsupported message type: " + message.type);
     }
   }
 
@@ -286,6 +426,7 @@
           title: pageTitle(),
           url: location.href,
           source: "page",
+          top: IS_TOP,
           chapters: chapters,
         });
         return;
@@ -299,6 +440,7 @@
           title: pageTitle(),
           url: location.href,
           source: "page",
+          top: IS_TOP,
           chapters: [],
         });
         return;
@@ -323,6 +465,7 @@
             title: titleEl ? textOf(titleEl) : pageTitle(),
             url: tocUrl,
             source: "toc",
+            top: IS_TOP,
             chapters: tocChapters,
           });
         })
@@ -660,6 +803,8 @@
         requestId: requestId,
         pageUrl: location.href,
         pageTitle: pageTitle(),
+        top: IS_TOP,
+        frameUrl: location.href,
         items: items,
       });
     } catch (e) {
@@ -857,8 +1002,303 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Floating download button (YX "Tải video", IDM-style)               */
+  /*                                                                     */
+  /* A small button glued to the top-right corner of the biggest visible */
+  /* <video> on the page — one tap opens the download dialog, no menu    */
+  /* diving. It is a plain DOM element this script owns: it never calls  */
+  /* preventDefault/stopPropagation on PAGE events, only on its own      */
+  /* clicks (so a tap on the button does not also toggle play).          */
+  /*                                                                     */
+  /* Rules:                                                              */
+  /*  - Shown only while a video with a real source is visible: at      */
+  /*    least 160x90 px on screen and at least partly in the viewport.  */
+  /*  - Top-right corner (playback controls live at the bottom), small, */
+  /*    semi-transparent, never wider than the video itself.            */
+  /*  - Dismissible: the x hides it until the next navigation (a new     */
+  /*    document gets a fresh script instance).                          */
+  /*  - A MutationObserver watches for videos being added/removed or    */
+  /*    getting a source; scroll/resize re-positions the button. All    */
+  /*    observers are passive and debounced so they cannot jank the page.*/
+  /*  - Tap sends `yx.videoDownloadTap` {url, title} over the native    */
+  /*    port; the app opens the same download dialog (direct URL, so    */
+  /*    no page scan is needed). If the port is gone the tap does        */
+  /*    nothing — the menu entry still works.                            */
+  /* ------------------------------------------------------------------ */
+
+  var videoButtonEl = null;
+  var videoButtonDismissed = false;
+  var videoButtonVideo = null;
+  var videoButtonRafPending = false;
+  var videoButtonCheckTimer = null;
+  var VIDEO_BUTTON_MIN_W = 160;
+  var VIDEO_BUTTON_MIN_H = 90;
+  var VIDEO_BUTTON_CHECK_DEBOUNCE_MS = 300;
+
+  function videoButtonStyle() {
+    return "position:fixed;z-index:2147483647;display:flex;align-items:center;" +
+      "gap:6px;padding:6px 10px;border-radius:18px;border:1px solid rgba(255,255,255,0.35);" +
+      "background:rgba(88,28,135,0.92);color:#fff;font-size:13px;font-weight:600;" +
+      "font-family:sans-serif;line-height:1;cursor:pointer;opacity:0.95;" +
+      "box-shadow:0 2px 8px rgba(0,0,0,0.45);white-space:nowrap;" +
+      "user-select:none;-webkit-user-select:none;touch-action:manipulation;";
+  }
+
+  function videoButtonDismissStyle() {
+    return "display:flex;align-items:center;justify-content:center;" +
+      "width:16px;height:16px;border-radius:50%;background:rgba(255,255,255,0.22);" +
+      "color:#fff;font-size:11px;line-height:1;cursor:pointer;";
+  }
+
+  function bestVisibleVideo() {
+    var best = null;
+    var bestArea = 0;
+    var videos = document.querySelectorAll("video");
+    for (var i = 0; i < videos.length; i++) {
+      var el = videos[i];
+      var src = "";
+      try {
+        src = el.currentSrc || el.getAttribute("src") || "";
+      } catch (e) {
+        src = "";
+      }
+      if (!src) {
+        var source = el.querySelector("source[src]");
+        if (source) {
+          src = source.getAttribute("src") || "";
+        }
+      }
+      if (!src) {
+        continue;
+      }
+      var rect;
+      try {
+        rect = el.getBoundingClientRect();
+      } catch (e) {
+        continue;
+      }
+      if (rect.width < VIDEO_BUTTON_MIN_W || rect.height < VIDEO_BUTTON_MIN_H) {
+        continue;
+      }
+      var visibleW = Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0);
+      var visibleH = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
+      if (visibleW < VIDEO_BUTTON_MIN_W || visibleH < VIDEO_BUTTON_MIN_H) {
+        continue;
+      }
+      var area = visibleW * visibleH;
+      if (area > bestArea) {
+        bestArea = area;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function videoButtonRect(video) {
+    try {
+      return video.getBoundingClientRect();
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function positionVideoButton() {
+    if (!videoButtonEl || !videoButtonVideo || videoButtonDismissed) {
+      return;
+    }
+    var rect = videoButtonRect(videoButtonVideo);
+    if (!rect || rect.width < VIDEO_BUTTON_MIN_W || rect.height < VIDEO_BUTTON_MIN_H) {
+      hideVideoButton();
+      return;
+    }
+    var visibleW = Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0);
+    var visibleH = Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0);
+    if (visibleW < VIDEO_BUTTON_MIN_W || visibleH < VIDEO_BUTTON_MIN_H) {
+      hideVideoButton();
+      return;
+    }
+    var right = Math.max(8, window.innerWidth - rect.right + 10);
+    var top = Math.max(8, rect.top + 10);
+    videoButtonEl.style.right = right + "px";
+    videoButtonEl.style.top = top + "px";
+  }
+
+  function showVideoButton(video) {
+    if (videoButtonDismissed) {
+      return;
+    }
+    var src = "";
+    try {
+      src = video.currentSrc || video.getAttribute("src") || "";
+    } catch (e) {
+      src = "";
+    }
+    if (!src) {
+      var source = video.querySelector("source[src]");
+      if (source) {
+        src = source.getAttribute("src") || "";
+      }
+    }
+    if (!src) {
+      return;
+    }
+    if (!videoButtonEl) {
+      var btn = document.createElement("div");
+      btn.setAttribute("id", "yx-video-download-btn");
+      try {
+        btn.style.cssText = videoButtonStyle();
+      } catch (e) {
+        /* unstyled fallback still shows the label */
+      }
+      var label = document.createElement("span");
+      label.textContent = "↓ Tải video";
+      btn.appendChild(label);
+      var dismiss = document.createElement("span");
+      dismiss.textContent = "×";
+      try {
+        dismiss.style.cssText = videoButtonDismissStyle();
+      } catch (e) {
+        /* ignore */
+      }
+      dismiss.addEventListener("click", function (event) {
+        event.stopPropagation();
+        event.preventDefault();
+        videoButtonDismissed = true;
+        hideVideoButton();
+      });
+      btn.appendChild(dismiss);
+      btn.addEventListener("click", function (event) {
+        event.stopPropagation();
+        event.preventDefault();
+        onVideoButtonTap();
+      });
+      videoButtonEl = btn;
+      try {
+        (document.body || document.documentElement).appendChild(btn);
+      } catch (e) {
+        videoButtonEl = null;
+        return;
+      }
+    }
+    videoButtonVideo = video;
+    videoButtonEl.style.display = "flex";
+    positionVideoButton();
+  }
+
+  function hideVideoButton() {
+    if (videoButtonEl) {
+      try {
+        videoButtonEl.style.display = "none";
+      } catch (e) {
+        /* ignore */
+      }
+    }
+    videoButtonVideo = null;
+  }
+
+  function onVideoButtonTap() {
+    if (!videoButtonVideo) {
+      return;
+    }
+    var src = "";
+    try {
+      src = videoButtonVideo.currentSrc || videoButtonVideo.getAttribute("src") || "";
+    } catch (e) {
+      src = "";
+    }
+    if (!src) {
+      var source = videoButtonVideo.querySelector("source[src]");
+      if (source) {
+        src = source.getAttribute("src") || "";
+      }
+    }
+    if (!src) {
+      return;
+    }
+    var title = "";
+    try {
+      title = videoButtonVideo.getAttribute("title") || videoButtonVideo.getAttribute("aria-label") || document.title || "";
+    } catch (e) {
+      title = "";
+    }
+    post({ type: "yx.videoDownloadTap", url: src, title: title });
+  }
+
+  function refreshVideoButton() {
+    if (videoButtonDismissed) {
+      return;
+    }
+    var video = bestVisibleVideo();
+    if (!video) {
+      hideVideoButton();
+      return;
+    }
+    if (videoButtonEl && videoButtonVideo === video && videoButtonEl.style.display !== "none") {
+      positionVideoButton();
+      return;
+    }
+    showVideoButton(video);
+  }
+
+  function scheduleVideoButtonCheck() {
+    if (videoButtonCheckTimer !== null) {
+      return;
+    }
+    videoButtonCheckTimer = setTimeout(function () {
+      videoButtonCheckTimer = null;
+      try {
+        refreshVideoButton();
+      } catch (e) {
+        /* a page that breaks observation must never break the bridge */
+      }
+    }, VIDEO_BUTTON_CHECK_DEBOUNCE_MS);
+  }
+
+  function requestVideoButtonReposition() {
+    if (videoButtonRafPending) {
+      return;
+    }
+    videoButtonRafPending = true;
+    var raf = window.requestAnimationFrame || function (cb) { return setTimeout(cb, 100); };
+    raf(function () {
+      videoButtonRafPending = false;
+      try {
+        if (videoButtonEl && videoButtonEl.style.display !== "none") {
+          positionVideoButton();
+        }
+      } catch (e) {
+        /* ignore */
+      }
+    });
+  }
+
+  function startVideoButtonObserver() {
+    try {
+      if (typeof MutationObserver === "function") {
+        var observer = new MutationObserver(function () {
+          scheduleVideoButtonCheck();
+        });
+        observer.observe(document.documentElement || document, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["src"],
+        });
+      }
+    } catch (e) {
+      /* observation is best-effort; the initial check below still runs */
+    }
+    window.addEventListener("scroll", requestVideoButtonReposition, true);
+    window.addEventListener("resize", requestVideoButtonReposition);
+    scheduleVideoButtonCheck();
+  }
+
+  /* ------------------------------------------------------------------ */
 
   connect();
+  // Fan-out listener: a request forwarded by another frame in this tab
+  // arrives as a window message (see forwardRequest / onForwardedMessage).
+  window.addEventListener("message", onForwardedMessage);
   window.addEventListener("pageshow", function () {
     if (!port) {
       connect();
@@ -873,5 +1313,7 @@
       }
       port = null;
     }
+    hideVideoButton();
   });
+  startVideoButtonObserver();
 })();

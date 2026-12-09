@@ -49,9 +49,11 @@ import org.mozilla.fenix.yxbridge.YxContentMessageHandler
  *
  * Flow:
  * 1. [prepare] — installs the bridge (idempotent), registers the content handler for the
- *    tab's engine session, sends `yx.scan`. If the port is not connected (extension was
- *    installed after the page loaded, so the content script is not injected yet), the tab
- *    is reloaded once and the scan is retried.
+ *    tab's engine session, sends `yx.scan`. Novel requests run in the top frame only
+ *    (the content script fans the request out across the frame tree and only the top
+ *    frame acts — see YX_BRIDGE_PROTOCOL.md). If the port is not connected, or no reply
+ *    comes back at all (stale/dead frame port), the tab is reloaded once and the scan
+ *    is retried.
  * 2. The user picks a scope (All / Range / Current) in the dialog.
  * 3. [startDownload] — fetches the chapters through the content script, streaming each
  *    chapter's text to a file in the job's cache dir as it arrives (bounded memory),
@@ -102,6 +104,12 @@ class NovelDownloadController(
             }
             when (type) {
                 "yx.scanResult" -> {
+                    // Defense in depth: novel scans run in the top frame only
+                    // (the content script gates them), so a scanResult from a
+                    // child frame is stale noise — ignore it.
+                    if (!payload.optBoolean("top", true)) {
+                        return
+                    }
                     val chapters = ArrayList<NovelChapterInfo>()
                     val array = payload.optJSONArray("chapters")
                     if (array != null) {
@@ -210,16 +218,23 @@ class NovelDownloadController(
 
             _state.value = NovelDownloadState.Scanning
             var result = request(session, JSONObject().put("type", "yx.scan"), SCAN_TIMEOUT_MS)
-            if (result is BridgeResult.Failure && result.code == CODE_NO_PORT) {
-                // The content script was not injected: the extension was installed after
-                // this page loaded. Reload once so the script injects, then retry.
+            var reloadFailed = false
+            if (result is BridgeResult.Failure &&
+                (result.code == CODE_NO_PORT || result.code == CODE_TIMEOUT)
+            ) {
+                // Same gap as the media scan had: a timeout means the request
+                // went to a stale/dead frame port and no reply ever came back,
+                // not just "no port". Reload once so the script injects fresh,
+                // then retry — exactly like the no-port case.
                 // A tab that closed meanwhile leaves a dead session behind; a reload
                 // there must not crash the scan.
-                logger.debug("YX Bridge port not connected, reloading tab once and retrying scan")
+                logger.debug("YX Bridge scan failed (${result.code}), reloading tab once and retrying scan")
                 runCatching { session.reload() }
                     .onFailure { logger.debug("Reload failed while retrying scan", it) }
                 if (waitForPort(session, RELOAD_WAIT_MS)) {
                     result = request(session, JSONObject().put("type", "yx.scan"), SCAN_TIMEOUT_MS)
+                } else {
+                    reloadFailed = true
                 }
             }
             when (result) {
@@ -232,7 +247,13 @@ class NovelDownloadController(
                     )
                 }
                 is BridgeResult.Failure -> {
-                    _state.value = NovelDownloadState.Error(mapErrorMessage(result))
+                    _state.value = NovelDownloadState.Error(
+                        if (reloadFailed) {
+                            context.getString(R.string.novel_download_reload_failed)
+                        } else {
+                            mapErrorMessage(result)
+                        },
+                    )
                 }
                 is BridgeResult.ChapterResult -> {
                     _state.value = NovelDownloadState.Error(

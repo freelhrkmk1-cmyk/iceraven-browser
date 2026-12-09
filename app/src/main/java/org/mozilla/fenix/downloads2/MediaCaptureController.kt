@@ -11,6 +11,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,10 +43,15 @@ import org.mozilla.fenix.yxbridge.YxContentMessageHandler
  *
  * Flow:
  * 1. [prepare] — installs the bridge (idempotent), registers the content handler for
- *    the tab's engine session, sends `yx.scanMedia`. If the port is not connected
- *    (extension was installed after the page loaded), the tab is reloaded once and
- *    the scan is retried. [prepareDirect] skips the scan: the user long-pressed a
- *    media element, so its URL is already known.
+ *    the tab's engine session, sends `yx.scanMedia`. The request is fanned out
+ *    across the frame tree by the content script (the native side can only reach
+ *    one frame's port — see YX_BRIDGE_PROTOCOL.md), and replies from every frame
+ *    are gathered for a short window and merged (the top frame usually answers
+ *    first with an empty list; the player iframe answers a moment later). If the
+ *    port is not connected, or no reply comes back at all (stale/dead frame port),
+ *    the tab is reloaded once and the scan is retried. [prepareDirect] skips the
+ *    scan: the user long-pressed a media element (or tapped the floating download
+ *    button), so its URL is already known.
  * 2. The user picks a media item, then [loadFormats] builds the quality picker:
  *    plain http(s) files get a single direct option; blob URLs, manifests and
  *    YouTube / TikTok / Facebook links go through yt-dlp `getInfo`.
@@ -85,67 +91,140 @@ class MediaCaptureController(
     private var lastDownloadedBytes = -1L
     private var lastTotalBytes = -1L
 
-    // Single-flight request correlation: requests are strictly sequential.
-    private var pendingRequestId: String? = null
-    private var pendingResult: CompletableDeferred<BridgeResult>? = null
+    // Media-scan collection: one scan request can be answered by SEVERAL frames
+    // (top frame + every iframe — see the bridge fan-out in yx-bridge-content.js),
+    // so replies are gathered for a short window and merged instead of taking
+    // the first reply. Requests are strictly sequential: one collector at a time.
+    private var pendingScan: ScanCollector? = null
+
+    /**
+     * Accumulates `yx.mediaResult` replies for one scan. Frames answer at
+     * slightly different times, and the top frame (no video) usually answers
+     * first with an empty list — taking the first reply would miss the video
+     * in the player iframe. So the first reply only starts a short gather
+     * window; when it elapses, the merged items win. An `yx.error` from one
+     * frame never aborts the scan while other frames may still answer.
+     */
+    private inner class ScanCollector(
+        val requestId: String,
+        val deferred: CompletableDeferred<BridgeResult>,
+    ) {
+        val itemsByKey = LinkedHashMap<String, DetectedMedia>()
+        var pageUrl: String = ""
+        var pageTitle: String = ""
+        var firstError: BridgeResult.Failure? = null
+        var gatherStarted = false
+
+        fun addResult(pageUrl: String, pageTitle: String, items: List<DetectedMedia>, isTop: Boolean) {
+            items.forEach { item ->
+                val key = "${item.kind}|${item.url}"
+                if (!itemsByKey.containsKey(key) && itemsByKey.size < MAX_MERGED_ITEMS) {
+                    itemsByKey[key] = item
+                }
+            }
+            // The top frame's URL/title describe the page the user sees.
+            if (isTop || this.pageUrl.isEmpty()) {
+                if (pageUrl.isNotEmpty()) this.pageUrl = pageUrl
+                if (pageTitle.isNotEmpty()) this.pageTitle = pageTitle
+            }
+        }
+
+        /** Completes the scan: merged items win; an error only surfaces when no frame found media. */
+        fun completeMerged() {
+            if (pendingScan !== this) return
+            val result = if (itemsByKey.isNotEmpty() || firstError == null) {
+                BridgeResult.ScanResult(pageUrl = pageUrl, pageTitle = pageTitle, items = itemsByKey.values.toList())
+            } else {
+                firstError!!
+            }
+            deferred.complete(result)
+        }
+    }
 
     private val messageHandler = object : YxContentMessageHandler() {
         override fun onYxMessage(type: String, payload: JSONObject, port: Port) {
             val requestId = payload.optString("requestId", "")
-            if (requestId.isEmpty() || requestId != pendingRequestId) {
+            if (requestId.isEmpty()) {
                 return
             }
             when (type) {
                 "yx.mediaResult" -> {
-                    val items = ArrayList<DetectedMedia>()
-                    val array = payload.optJSONArray("items")
-                    if (array != null) {
-                        for (i in 0 until array.length()) {
-                            val item = array.optJSONObject(i) ?: continue
-                            val url = item.optString("url", "")
-                            if (url.isEmpty()) {
-                                continue
-                            }
-                            val kind = when (item.optString("kind", "file")) {
-                                "video" -> MediaKind.VIDEO
-                                "audio" -> MediaKind.AUDIO
-                                "manifest" -> MediaKind.MANIFEST
-                                else -> MediaKind.FILE
-                            }
-                            items.add(
-                                DetectedMedia(
-                                    kind = kind,
-                                    url = url,
-                                    title = item.optString("title", ""),
-                                    mimeType = item.optString("mimeType", "").ifEmpty { null },
-                                    isBlob = item.optBoolean("isBlob", false),
-                                    durationSeconds = item.optLong("durationSeconds", -1L)
-                                        .takeIf { it >= 0 },
-                                ),
-                            )
-                        }
+                    val collector = pendingScan
+                    if (collector == null || requestId != collector.requestId) {
+                        return
                     }
-                    pendingResult?.complete(
-                        BridgeResult.ScanResult(
-                            pageUrl = payload.optString("pageUrl", ""),
-                            pageTitle = payload.optString("pageTitle", ""),
-                            items = items,
-                        ),
+                    collector.addResult(
+                        pageUrl = payload.optString("pageUrl", ""),
+                        pageTitle = payload.optString("pageTitle", ""),
+                        items = parseMediaItems(payload),
+                        isTop = payload.optBoolean("top", false),
                     )
+                    startGatherTimerIfNeeded(collector)
                 }
                 "yx.error" -> {
-                    pendingResult?.complete(
-                        BridgeResult.Failure(
+                    val collector = pendingScan
+                    if (collector == null || requestId != collector.requestId) {
+                        return
+                    }
+                    // One frame failing must not kill the scan: other frames
+                    // may still answer. Remember the first error; it only
+                    // surfaces if no frame found any media at all.
+                    if (collector.firstError == null) {
+                        collector.firstError = BridgeResult.Failure(
                             code = payload.optString("code", "unknown"),
                             message = payload.optString("message", ""),
-                        ),
-                    )
+                        )
+                    }
+                    startGatherTimerIfNeeded(collector)
                 }
                 "yx.pong" -> {
                     // Liveness only; no pending request waits for it.
                 }
             }
         }
+    }
+
+    /** Starts the gather window on the first scan reply; later replies only merge into it. */
+    private fun startGatherTimerIfNeeded(collector: ScanCollector) {
+        if (collector.gatherStarted) {
+            return
+        }
+        collector.gatherStarted = true
+        scope.launch {
+            delay(GATHER_MS)
+            collector.completeMerged()
+        }
+    }
+
+    /** Parses `yx.mediaResult` items (shared: one frame's reply has the same shape as many). */
+    private fun parseMediaItems(payload: JSONObject): List<DetectedMedia> {
+        val items = ArrayList<DetectedMedia>()
+        val array = payload.optJSONArray("items") ?: return items
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val url = item.optString("url", "")
+            if (url.isEmpty()) {
+                continue
+            }
+            val kind = when (item.optString("kind", "file")) {
+                "video" -> MediaKind.VIDEO
+                "audio" -> MediaKind.AUDIO
+                "manifest" -> MediaKind.MANIFEST
+                else -> MediaKind.FILE
+            }
+            items.add(
+                DetectedMedia(
+                    kind = kind,
+                    url = url,
+                    title = item.optString("title", ""),
+                    mimeType = item.optString("mimeType", "").ifEmpty { null },
+                    isBlob = item.optBoolean("isBlob", false),
+                    durationSeconds = item.optLong("durationSeconds", -1L)
+                        .takeIf { it >= 0 },
+                ),
+            )
+        }
+        return items
     }
 
     /**
@@ -194,17 +273,27 @@ class MediaCaptureController(
             bridge.registerRoutedHandler(session, ROUTED_TYPES, routerListener)
 
             _state.value = MediaDownloadState.Scanning
-            var result = request(session, JSONObject().put("type", "yx.scanMedia"), SCAN_TIMEOUT_MS)
-            if (result is BridgeResult.Failure && result.code == CODE_NO_PORT) {
-                // The content script was not injected: the extension was installed after
-                // this page loaded. Reload once so the script injects, then retry.
+            var result = requestScanMedia(session)
+            var reloadFailed = false
+            if (result is BridgeResult.Failure &&
+                (result.code == CODE_NO_PORT || result.code == CODE_TIMEOUT)
+            ) {
+                // The port was not connected, or the request went to a stale /
+                // dead frame port and no reply ever came back (iframe-heavy
+                // pages reload their frames often). Either way the content
+                // script was not reachable: reload once so the script injects
+                // fresh, then retry — exactly like the no-port case.
                 // A tab that closed meanwhile leaves a dead session behind; a reload
                 // there must not crash the scan.
-                logger.debug("YX Bridge port not connected, reloading tab once and retrying media scan")
+                logger.debug("YX Bridge media scan failed (${result.code}), reloading tab once and retrying")
                 runCatching { session.reload() }
                     .onFailure { logger.debug("Reload failed while retrying media scan", it) }
                 if (waitForPort(session, RELOAD_WAIT_MS)) {
-                    result = request(session, JSONObject().put("type", "yx.scanMedia"), SCAN_TIMEOUT_MS)
+                    result = requestScanMedia(session)
+                } else {
+                    // The reload itself did not bring a port back: say so
+                    // plainly instead of repeating the generic timeout line.
+                    reloadFailed = true
                 }
             }
             when (result) {
@@ -217,7 +306,13 @@ class MediaCaptureController(
                     )
                 }
                 is BridgeResult.Failure -> {
-                    _state.value = MediaDownloadState.Error(mapErrorMessage(result))
+                    _state.value = MediaDownloadState.Error(
+                        if (reloadFailed) {
+                            context.getString(R.string.media_download_reload_failed)
+                        } else {
+                            mapErrorMessage(result)
+                        },
+                    )
                 }
             }
         }
@@ -242,19 +337,35 @@ class MediaCaptureController(
         loadFormats(media)
     }
 
+    /** Shows a plain error in the dialog (used by the dialog's own guards). */
+    fun showError(message: String) {
+        _state.value = MediaDownloadState.Error(message)
+    }
+
     /** Builds the quality picker for [media]: direct option, or yt-dlp formats. */
     fun loadFormats(media: DetectedMedia) {
         job = scope.launch {
             _state.value = MediaDownloadState.LoadingFormats(media)
             val formats = try {
                 withContext(Dispatchers.IO) { formatsFor(media) }
+            } catch (e: CancellationException) {
+                // Cancelling the load (dialog closed) must propagate as
+                // cancellation, not turn into an error state.
+                throw e
             } catch (e: YtDlpException) {
                 _state.value = MediaDownloadState.Error(e.message ?: context.getString(R.string.media_download_ytdlp_failed))
                 return@launch
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Anything the yt-dlp path throws — including Errors the library
+                // can raise on first-use init (missing native binaries, linkage
+                // problems under R8) — must surface as a readable error, never
+                // crash the app. A failed extraction shows an error, never kills.
                 logger.error("Failed to load formats for ${media.url}", e)
                 _state.value = MediaDownloadState.Error(
-                    context.getString(R.string.media_download_status_error, "lấy định dạng"),
+                    context.getString(
+                        R.string.media_download_status_error,
+                        "lấy định dạng (${e.javaClass.simpleName})",
+                    ),
                 )
                 return@launch
             }
@@ -297,8 +408,12 @@ class MediaCaptureController(
     /** Pauses the download: cancels the work, keeps partial data for [resume]. */
     fun pause() {
         pausedByUser = true
-        workRequestId?.let { WorkManager.getInstance(context).cancelWorkById(it) }
-        YtDlpClient.cancelActive()
+        // Cleanup must never throw into the dialog's click handler: a failing
+        // WorkManager / yt-dlp cancel is logged, not fatal.
+        runCatching { workRequestId?.let { WorkManager.getInstance(context).cancelWorkById(it) } }
+            .onFailure { logger.error("Failed to cancel media download work", it) }
+        runCatching { YtDlpClient.cancelActive() }
+            .onFailure { logger.error("Failed to cancel active yt-dlp process", it) }
         val state = _state.value
         if (state is MediaDownloadState.Downloading) {
             _state.value = MediaDownloadState.Paused(
@@ -320,12 +435,17 @@ class MediaCaptureController(
 
     /** Cancels the in-flight scan / format load / download and abandons the job. */
     fun cancel() {
-        job?.cancel()
-        workRequestId?.let { WorkManager.getInstance(context).cancelWorkById(it) }
-        YtDlpClient.cancelActive()
-        currentJob?.let { jobId ->
-            File(File(context.cacheDir, MediaDownloadWorker.JOB_DIR_NAME), jobId.jobId).deleteRecursively()
-        }
+        // Cleanup must never throw into the dialog's click handler.
+        runCatching { job?.cancel() }.onFailure { logger.error("Failed to cancel media job", it) }
+        runCatching { workRequestId?.let { WorkManager.getInstance(context).cancelWorkById(it) } }
+            .onFailure { logger.error("Failed to cancel media download work", it) }
+        runCatching { YtDlpClient.cancelActive() }
+            .onFailure { logger.error("Failed to cancel active yt-dlp process", it) }
+        runCatching {
+            currentJob?.let { jobId ->
+                File(File(context.cacheDir, MediaDownloadWorker.JOB_DIR_NAME), jobId.jobId).deleteRecursively()
+            }
+        }.onFailure { logger.error("Failed to delete abandoned media job dir", it) }
         _state.value = MediaDownloadState.Idle
     }
 
@@ -475,32 +595,37 @@ class MediaCaptureController(
     }
 
     /**
-     * Sends one request over the bridge and suspends until its reply (or timeout).
-     * Requests are strictly sequential: one pending slot is enough.
+     * Sends `yx.scanMedia` and gathers the replies. Several frames can answer
+     * (top frame + every iframe — see the bridge fan-out), so the first reply
+     * only starts a short gather window ([GATHER_MS]); when it elapses, the
+     * merged items complete the request. If no frame answers at all within
+     * [SCAN_TIMEOUT_MS], the scan fails with [CODE_TIMEOUT] (the caller
+     * reloads once and retries).
+     *
+     * Requests are strictly sequential: one scan collector at a time.
      */
-    private suspend fun request(
+    private suspend fun requestScanMedia(
         session: EngineSession,
-        message: JSONObject,
-        timeoutMs: Long,
     ): BridgeResult {
         val requestId = bridge.newRequestId()
-        message.put("requestId", requestId)
         val deferred = CompletableDeferred<BridgeResult>()
-        pendingRequestId = requestId
-        pendingResult = deferred
-        if (!bridge.sendContentMessage(message, session)) {
-            pendingRequestId = null
-            pendingResult = null
+        val collector = ScanCollector(requestId, deferred)
+        pendingScan = collector
+        if (!bridge.sendContentMessage(
+                JSONObject().put("type", "yx.scanMedia").put("requestId", requestId),
+                session,
+            )
+        ) {
+            pendingScan = null
             return BridgeResult.Failure(CODE_NO_PORT, "no port connected")
         }
         return try {
-            withTimeout(timeoutMs) { deferred.await() }
+            withTimeout(SCAN_TIMEOUT_MS + GATHER_MS) { deferred.await() }
         } catch (e: TimeoutCancellationException) {
-            BridgeResult.Failure(CODE_TIMEOUT, "timed out after ${timeoutMs}ms")
+            BridgeResult.Failure(CODE_TIMEOUT, "timed out after ${SCAN_TIMEOUT_MS}ms")
         } finally {
-            if (pendingRequestId == requestId) {
-                pendingRequestId = null
-                pendingResult = null
+            if (pendingScan === collector) {
+                pendingScan = null
             }
         }
     }
@@ -581,6 +706,17 @@ class MediaCaptureController(
         private const val RELOAD_WAIT_MS = 12_000L
         private const val PORT_POLL_MS = 500L
         private const val WORK_POLL_MS = 1_000L
+
+        /**
+         * Gather window after the first scan reply: frames answer at slightly
+         * different times (the top frame usually first, with an empty list),
+         * so the scan keeps collecting for this long before completing with
+         * the merged items. Short on purpose — the user is waiting on the dialog.
+         */
+        private const val GATHER_MS = 1_500L
+
+        /** Cap on merged scan items across all frames (keeps the picker list sane). */
+        private const val MAX_MERGED_ITEMS = 100
 
         /** Hosts whose pages always need yt-dlp (blob URLs + DASH/HLS streams). */
         private val HARD_HOSTS = listOf(

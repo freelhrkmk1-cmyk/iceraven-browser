@@ -22,9 +22,11 @@ import org.mozilla.fenix.ext.components
 /**
  * Dialog for downloading video / audio from the current page (YX "Tải video").
  *
- * Opened from the browser menu ("Tải video") with the current tab id, or from a
- * long-press on a `<video>` / `<audio>` element with its URL. The dialog owns a
- * [MediaCaptureController] (created here, so nothing runs at app startup):
+ * Opened from the browser menu ("Tải video") with the current tab id, from a
+ * long-press on a `<video>` / `<audio>` element with its URL, or from the floating
+ * "↓ Tải video" button on the page (see [VideoDownloadButtonController]) with its
+ * URL. The dialog owns a [MediaCaptureController] (created here, so nothing runs
+ * at app startup):
  *
  * 1. Menu entry: scan the page for media (`yx.scanMedia`) → user picks an item.
  *    Long-press entry: the URL is known, skip straight to formats.
@@ -81,18 +83,26 @@ class MediaDownloadDialogFragment : DialogFragment() {
         binding.mediaListView.layoutManager = LinearLayoutManager(requireContext())
         binding.mediaListView.adapter = listAdapter
 
-        binding.startButton.setOnClickListener { onStartClicked() }
-        binding.pauseButton.setOnClickListener { controller.pause() }
-        binding.resumeButton.setOnClickListener { controller.resume() }
+        binding.startButton.setOnClickListener { runCatching { onStartClicked() } }
+        binding.pauseButton.setOnClickListener { runCatching { controller.pause() } }
+        binding.resumeButton.setOnClickListener { runCatching { controller.resume() } }
         binding.closeButton.setOnClickListener {
-            controller.cancel()
+            runCatching { controller.cancel() }
             dismiss()
         }
         binding.manualUrlButton.setOnClickListener {
-            val url = binding.manualUrlInput.text.toString().trim()
-            if (url.startsWith("http")) {
-                controller.cancel()
-                controller.prepareDirect(tabId, url, "")
+            // "Lấy link" (paste-link) path: a failure here used to crash the app
+            // outright on first-use yt-dlp init. The controller and YtDlpClient
+            // now convert every failure into a dialog error state; this guard
+            // is the last line of defense so a tap can never kill the app.
+            runCatching {
+                val url = binding.manualUrlInput.text.toString().trim()
+                if (url.startsWith("http")) {
+                    controller.cancel()
+                    controller.prepareDirect(tabId, url, "")
+                }
+            }.onFailure {
+                controller.showError(getString(R.string.media_download_status_error, "lấy link"))
             }
         }
 

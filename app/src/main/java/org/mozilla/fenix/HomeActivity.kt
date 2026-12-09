@@ -120,6 +120,8 @@ import org.mozilla.fenix.browser.browsingmode.DefaultBrowsingModeManager
 import org.mozilla.fenix.chinese.ChineseLookupBottomSheetFragment
 import org.mozilla.fenix.chinese.ChineseLookupSelectionActionDelegate
 import org.mozilla.fenix.chinese.ChineseTapLookupController
+import org.mozilla.fenix.downloads2.MediaDownloadDialogFragment
+import org.mozilla.fenix.downloads2.VideoDownloadButtonController
 import org.mozilla.fenix.components.DefaultHomepageAsANewTabPreferenceRepository
 import org.mozilla.fenix.components.DefaultShortcutManagerCompatWrapper
 import org.mozilla.fenix.components.accounts.FenixFxAEntryPoint
@@ -464,6 +466,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
     // character. Activity-scoped; it unregisters itself when this activity dies.
     private var chineseTapLookupController: ChineseTapLookupController? = null
 
+    // YX floating video download button (IDM-style): the bridge content script
+    // shows a "↓ Tải video" pill on videos; a tap opens the download dialog.
+    // Activity-scoped; it unregisters itself when this activity dies.
+    private var videoDownloadButtonController: VideoDownloadButtonController? = null
+
     private val startupPathProvider: StartupPathProvider = DefaultStartupPathProvider()
     private lateinit var startupTypeTelemetry: StartupTypeTelemetry
 
@@ -553,6 +560,16 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
             dictionary = components.chineseDictionary,
             scope = lifecycleScope,
             onLookupRequested = ::showChineseLookup,
+        ).also { it.start() }
+
+        // YX floating video download button (IDM-style). Same activity-scoped
+        // pattern as the tap lookup above; a tap opens the download dialog
+        // with the video URL already known (no page scan needed).
+        videoDownloadButtonController = VideoDownloadButtonController(
+            engine = components.core.engine,
+            store = components.core.store,
+            scope = lifecycleScope,
+            onVideoDownloadTap = ::showVideoDownloadDialog,
         ).also { it.start() }
 
         // Changing a language on the Language screen restarts the activity, but the activity keeps
@@ -1338,6 +1355,24 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
         finishActionMode()
         ChineseLookupBottomSheetFragment.newInstance(selectedText)
             .showNow(supportFragmentManager, ChineseLookupBottomSheetFragment.TAG)
+    }
+
+    /**
+     * Opens the YX video download dialog for a tap on the floating "↓ Tải video"
+     * button (see [VideoDownloadButtonController]). The video URL is already
+     * known, so the dialog skips the page scan and goes straight to formats.
+     */
+    private fun showVideoDownloadDialog(tabId: String, url: String, title: String) {
+        // Same guards as showChineseLookup above: never show a fragment after
+        // state is saved, and never stack a second download dialog.
+        if (supportFragmentManager.isStateSaved) {
+            return
+        }
+        if (supportFragmentManager.findFragmentByTag(MediaDownloadDialogFragment.TAG) != null) {
+            return
+        }
+        MediaDownloadDialogFragment.newInstance(tabId, url, title)
+            .showNow(supportFragmentManager, MediaDownloadDialogFragment.TAG)
     }
 
     @Suppress("MagicNumber")

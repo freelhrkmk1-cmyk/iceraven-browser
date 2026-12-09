@@ -12,6 +12,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import mozilla.components.support.base.log.logger.Logger
+import org.mozilla.fenix.R
 
 /**
  * Thin wrapper around youtubedl-android (junkfood02 fork, `io.github.junkfood02
@@ -43,7 +44,18 @@ object YtDlpClient {
     private const val PREF_LAST_UPDATE_MS = "ytdlp_last_update_ms"
     private const val UPDATE_INTERVAL_MS = 7L * 24 * 60 * 60 * 1000
 
-    /** Copies the bundled yt-dlp binary into place. Safe to call repeatedly. */
+    /**
+     * Copies the bundled yt-dlp binary into place. Safe to call repeatedly.
+     *
+     * MUST NOT throw anything but [YtDlpException]: first-use init extracts the
+     * bundled Python runtime, and anything it throws — a missing native binary,
+     * a linkage problem under R8, a storage failure — used to escape as a raw
+     * exception / Error and crash the app the first time the user tapped
+     * "Lấy link". A failed init is a readable error, never a crash.
+     *
+     * Runs on a background thread (all callers invoke it from IO / worker
+     * threads); init does heavy file I/O and must never run on the main thread.
+     */
     fun ensureInitialized(context: Context) {
         if (initialized.get()) {
             return
@@ -52,7 +64,14 @@ object YtDlpClient {
             if (initialized.get()) {
                 return
             }
-            YoutubeDL.getInstance().init(context.applicationContext)
+            try {
+                YoutubeDL.getInstance().init(context.applicationContext)
+            } catch (e: Throwable) {
+                logger.error("yt-dlp init failed", e)
+                throw YtDlpException(
+                    context.getString(R.string.media_download_ytdlp_init_failed),
+                )
+            }
             initialized.set(true)
         }
     }
@@ -76,7 +95,7 @@ object YtDlpClient {
             )
             logger.debug("yt-dlp update status: $status")
             prefs.edit().putLong(PREF_LAST_UPDATE_MS, System.currentTimeMillis()).apply()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             logger.error("yt-dlp in-app update failed (bundled binary still usable)", e)
         }
     }
@@ -90,22 +109,29 @@ object YtDlpClient {
      * known limitations in the Batch B report).
      */
     fun getFormats(context: Context, pageUrl: String): List<MediaFormatOption> {
-        ensureInitialized(context)
-        maybeUpdateYtDlp(context)
-        val request = YoutubeDLRequest(pageUrl).apply {
-            addOption("--no-playlist")
-            addOption("--no-update")
-        }
-        val info = try {
-            YoutubeDL.getInstance().getInfo(request)
-        } catch (e: Exception) {
+        // Every failure mode — init failure, extraction failure, JSON parse
+        // failure, and any Error the library raises — becomes a YtDlpException
+        // with a readable message. Nothing here may crash the app: this runs
+        // from the download dialog's "Lấy link" path.
+        try {
+            ensureInitialized(context)
+            maybeUpdateYtDlp(context)
+            val request = YoutubeDLRequest(pageUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-update")
+            }
+            val info = YoutubeDL.getInstance().getInfo(request)
+            val formats = info.formats ?: emptyList()
+            if (formats.isEmpty()) {
+                throw YtDlpException("Link này không có định dạng tải được.")
+            }
+            return buildOptions(formats, info.title)
+        } catch (e: YtDlpException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.error("yt-dlp getFormats failed for $pageUrl", e)
             throw YtDlpException("Không lấy được định dạng của link này: ${e.message ?: e.javaClass.simpleName}")
         }
-        val formats = info.formats ?: emptyList()
-        if (formats.isEmpty()) {
-            throw YtDlpException("Link này không có định dạng tải được.")
-        }
-        return buildOptions(formats, info.title)
     }
 
     /**
@@ -154,7 +180,7 @@ object YtDlpClient {
             outputDir.listFiles()
                 ?.filter { it.isFile && it.name.startsWith("$outputName.") && !it.name.endsWith(".part") }
                 ?.maxByOrNull { it.lastModified() }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             logger.error("yt-dlp download failed for $pageUrl", e)
             null
         } finally {
@@ -169,7 +195,7 @@ object YtDlpClient {
         val processId = activeProcessId ?: return
         try {
             YoutubeDL.getInstance().destroyProcessById(processId)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             logger.error("Failed to destroy yt-dlp process $processId", e)
         }
     }

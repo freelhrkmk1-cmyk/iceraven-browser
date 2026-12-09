@@ -35,6 +35,7 @@
     <string name="novel_download_not_http">Chỉ tải được truyện trên trang web (http/https).</string>
     <string name="novel_download_login_required">Chương này cần đăng nhập / trả phí nên không tải được.</string>
     <string name="novel_download_timeout">Hết thời gian chờ trang truyện, hãy thử lại.</string>
+    <string name="novel_download_reload_failed">Đã tải lại trang nhưng vẫn không kết nối được với trang truyện, hãy thử mở lại trang rồi quét lại.</string>
 
     <!-- Ad keywords editor -->
     <string name="novel_keywords_dialog_title">Từ khoá quảng cáo</string>

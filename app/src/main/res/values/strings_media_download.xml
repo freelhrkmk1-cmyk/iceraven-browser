@@ -44,6 +44,8 @@
     <string name="media_download_no_tab">Không tìm thấy tab đang mở.</string>
     <string name="media_download_not_http">Chỉ tải được video trên trang web (http/https).</string>
     <string name="media_download_timeout">Hết thời gian chờ trang web, hãy thử lại.</string>
+    <string name="media_download_reload_failed">Đã tải lại trang nhưng vẫn không kết nối được với trang web, hãy thử mở lại trang rồi bấm Tải video lần nữa.</string>
+    <string name="media_download_ytdlp_init_failed">Không khởi động được yt-dlp (thư viện tải video chưa chạy được trên máy này). Hãy thử lại, nếu vẫn lỗi thì khởi động lại app rồi thử lại.</string>
     <string name="media_download_no_formats">Không lấy được định dạng của link này.</string>
     <string name="media_download_ytdlp_failed">Không tải được link này (link không hỗ trợ hoặc cần đăng nhập).</string>
 

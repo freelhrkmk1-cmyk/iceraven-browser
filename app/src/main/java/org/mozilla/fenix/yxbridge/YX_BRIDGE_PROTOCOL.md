@@ -32,6 +32,46 @@ handler directly would silently replace the others for the same tab.
 - Chapter text is chunked: no single port message carries more than ~48 KB of text
   (see `yx.chapterChunk`).
 
+### Multi-frame: one stored port, fan-out, and frame roles
+
+The manifest sets `"all_frames": true`, so the content script runs in the top
+frame AND in every iframe. But the native side can only SEND to one port per
+tab: mozilla-components keeps a single stored port per (port name, session)
+(`GeckoWebExtension.connectedPorts`), and each frame that connects OVERWRITES
+it — the stored port is whichever frame connected last, usually an iframe,
+almost never reliably the top frame. A request sent natively therefore lands
+in ONE arbitrary frame. Incoming messages, on the other hand, reach the native
+router from EVERY frame (the message delegate is session-level).
+
+That asymmetry shapes the whole protocol:
+
+- **Fan-out:** every frame that receives a request spreads it across the whole
+  frame tree with `window.postMessage` (parent + every child `<iframe>`),
+  once per `requestId` (`seenRequests` guard stops loops and duplicates).
+  One fan-out from any starting frame covers the tree.
+- **Frame roles:** after fanning out, a frame acts only if its role allows it:
+  `yx.scanMedia` runs in EVERY frame (each replies with its own media; the
+  native side merges the replies during a short gather window — the top frame
+  usually answers first with an empty list, the player iframe a moment later);
+  `yx.scan` / `yx.fetchChapter` / `yx.extractCurrent` run in the TOP frame
+  only (letting every frame fetch the same chapter would interleave duplicate
+  chunks); `yx.charTapEnable` / `yx.charTapDisable` run in every frame (each
+  installs its own tap listener).
+- **Reply flags:** `yx.scanResult` and `yx.mediaResult` carry `top` (whether
+  the answering frame is the top frame) and `frameUrl`. The novel controller
+  ignores `yx.scanResult` from non-top frames; the media controller prefers
+  the top frame's page URL/title when merging.
+- **Timeouts are retried, not just reported:** a request that gets NO reply
+  (message sent to a stale/dead frame port) fails with `timeout` after 20 s,
+  and both the media and novel controllers reload the tab once and retry —
+  the same as the no-port case. If the reload still brings no port back, the
+  dialog says so plainly (`media_download_reload_failed` /
+  `novel_download_reload_failed`) instead of repeating the timeout line.
+- **Every request is still answered:** handlers are wrapped in try/catch and
+  always post a result or `yx.error` — a missing reply is a bug (see the rules
+  below). The fan-out itself never blocks a reply: forwarding is best-effort
+  and fenced in try/catch.
+
 ## Message types
 
 ### Native → content
@@ -42,7 +82,7 @@ handler directly would silently replace the others for the same tab.
 | `yx.scan` | `requestId` | Scan the current page (or its table-of-contents page) for the chapter list. |
 | `yx.fetchChapter` | `requestId`, `url` | Fetch one chapter URL **in the page session** (`fetch(..., {credentials:"include"})`), extract its text, follow "next page" links inside the chapter (max 10 hops). |
 | `yx.extractCurrent` | `requestId` | Extract the chapter text of the page the user is currently viewing. |
-| `yx.scanMedia` | `requestId` | Scan the current page for downloadable media: `<video>` / `<audio>` elements (incl. `<source>` children) and links to media files or HLS/DASH manifests. |
+| `yx.scanMedia` | `requestId` | Scan the current page for downloadable media: `<video>` / `<audio>` elements (incl. `<source>` children) and links to media files or HLS/DASH manifests. Runs in EVERY frame (fan-out, see "Multi-frame"); every frame replies with its own `yx.mediaResult`, and the native side merges them. |
 | `yx.charTapEnable` | `requestId` | Install the tap-a-character click listener on this page (Chinese Phase 2). Content replies `yx.charTapEnabled`. |
 | `yx.charTapDisable` | `requestId` | Remove the tap-a-character click listener again. Content replies `yx.charTapDisabled`. |
 
@@ -55,10 +95,11 @@ handler directly would silently replace the others for the same tab.
 | `yx.charTapEnabled` | `requestId` | Reply to `yx.charTapEnable`. |
 | `yx.charTapDisabled` | `requestId` | Reply to `yx.charTapDisable`. |
 | `yx.pong` | `requestId` | Reply to `yx.ping`. |
-| `yx.scanResult` | `requestId`, `title`, `url`, `source` (`"page"` \| `"toc"`), `chapters: [{title, url}]` | Chapter list found. `chapters` may be empty (page is not a novel TOC / chapter page). |
+| `yx.scanResult` | `requestId`, `title`, `url`, `source` (`"page"` \| `"toc"`), `top`, `chapters: [{title, url}]` | Chapter list found. `chapters` may be empty (page is not a novel TOC / chapter page). `top` is true only when the answering frame is the top frame — the native side ignores non-top results. |
 | `yx.chapterChunk` | `requestId`, `index`, `total`, `text` | One chunk of a chapter's text (UTF-8 string, ≤ ~48 KB). |
 | `yx.chapterEnd` | `requestId`, `title`, `length` | Last message of a chapter: all `total` chunks have been sent. |
-| `yx.mediaResult` | `requestId`, `pageUrl`, `pageTitle`, `items: [{kind, url, title, mimeType, isBlob, durationSeconds}]` | Media found on the page. `kind` is `video` \| `audio` \| `file` \| `manifest` (`manifest` = `.m3u8` / `.mpd`). `isBlob` means the URL is a `blob:` URL that cannot be downloaded directly — the native side must use yt-dlp against the page URL instead. `mimeType` is a guess from the file extension (may be null). At most 100 items, titles truncated to 120 chars, so the message stays small. |
+| `yx.mediaResult` | `requestId`, `pageUrl`, `pageTitle`, `top`, `frameUrl`, `items: [{kind, url, title, mimeType, isBlob, durationSeconds}]` | Media found in ONE frame. `kind` is `video` \| `audio` \| `file` \| `manifest` (`manifest` = `.m3u8` / `.mpd`). `isBlob` means the URL is a `blob:` URL that cannot be downloaded directly — the native side must use yt-dlp against the page URL instead. `mimeType` is a guess from the file extension (may be null). At most 100 items, titles truncated to 120 chars, so the message stays small. The native side gathers replies from all frames for ~1.5 s and merges them (dedup by kind+URL, top frame's page URL/title win). |
+| `yx.videoDownloadTap` | `url`, `title` | **Event, not a request**: the user tapped the floating "↓ Tải video" button on a video (see "Floating download button" below). No reply is expected — opening the download dialog IS the response. |
 | `yx.error` | `requestId`, `code`, `message` | The request failed. |
 
 ### Error codes
@@ -108,6 +149,46 @@ handler directly would silently replace the others for the same tab.
   Facebook pages always take the yt-dlp path (their `<video>` sources are
   `blob:` URLs and their streams are DASH/HLS).
 
+## Feature: floating download button (`yx.videoDownloadTap`)
+
+- The content script watches the page for videos with a `MutationObserver`
+  (childList + subtree + `src` attributes, debounced 300 ms) and shows one
+  small "↓ Tải video" pill at the top-right corner of the biggest visible
+  `<video>` (at least 160×90 px on screen). Scroll/resize re-positions it
+  (requestAnimationFrame, throttled); it hides when the video scrolls out of
+  view or is removed. Playback controls live at the bottom, so the button
+  never covers them.
+- The button is a DOM element the script owns: taps on it stop propagation
+  (a tap must not also toggle play) and send `yx.videoDownloadTap`
+  `{url, title}` over the native port. The × on it dismisses the button until
+  the next navigation (a new document gets a fresh script instance).
+- `VideoDownloadButtonController` (activity-scoped, like the tap-lookup
+  controller) listens for `yx.videoDownloadTap`, resolves the tab from the
+  port's engine session, and opens the same `MediaDownloadDialogFragment`
+  with the video URL already known — no page scan is needed. The ⋮ menu item
+  stays as the second entry point.
+- The button is best-effort and can never break the page: every observer /
+  positioning step is fenced in try/catch, and if the port is gone the tap
+  simply does nothing.
+
+## Crash hardening: yt-dlp must never kill the app
+
+- First-use yt-dlp init extracts the bundled Python runtime; anything it
+  throws — a missing native binary, a linkage problem under R8, a storage
+  failure — used to escape as a raw exception / Error and crash the app the
+  first time the user tapped "Lấy link" (paste-link path). The whole paste-
+  link path is now fenced: `YtDlpClient.ensureInitialized` converts any
+  `Throwable` into a `YtDlpException` with a readable message;
+  `getFormats` / `download` / `cancelActive` catch `Throwable`;
+  `MediaCaptureController.loadFormats` catches `Throwable` (rethrowing
+  `CancellationException` so cancelling still works); `cancel()` / `pause()`
+  wrap every cleanup step in `runCatching`; the dialog's click listeners
+  are guarded the same way. A failed extraction shows an error in the
+  dialog — never a crash.
+- All yt-dlp init runs on background threads (`Dispatchers.IO` in the
+  controller, WorkManager threads in the worker). Init does heavy file I/O
+  (unzip) and must never run on the main thread.
+
 ## Feature: Chinese learning Phase 2 — tap-a-character (`yx.charTapEnable` / `yx.charAtPoint`)
 
 - `ChineseTapLookupController` (activity-scoped, started from `HomeActivity`)
@@ -147,11 +228,13 @@ handler directly would silently replace the others for the same tab.
 4. Every request MUST be answered with either a result or a `yx.error` — the
    native side times requests out, but a missing reply is a bug.
 5. The content script must stay inert until a native message arrives: no network
-   requests, no DOM writes, no timers on page load. The two narrow exceptions are
-   the `yx.ready` hello (one tiny port message on connect, no page data) and the
-   tap-a-character listener, which is installed only after `yx.charTapEnable`
+   requests, no DOM writes, no timers on page load. The three narrow exceptions
+   are the `yx.ready` hello (one tiny port message on connect, no page data),
+   the tap-a-character listener, which is installed only after `yx.charTapEnable`
    and itself only observes clicks (plus a 280 ms one-shot delay so double-tap
-   zoom can cancel it, and a `selectionchange` observer while enabled).
+   zoom can cancel it, and a `selectionchange` observer while enabled), and
+   the floating video download button, which only observes page mutations and
+   shows its own button while a video is visible (it sends nothing until tapped).
 6. Handlers are shared through `YxBridgeRouter`: a feature registers per-type
    listeners instead of its own engine-level handler, and removes them when its
    lifetime ends. A listener that throws is logged and skipped — it must never

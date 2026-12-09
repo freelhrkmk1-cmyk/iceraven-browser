@@ -100,9 +100,11 @@ class MediaDownloadWorker(
             logger.debug("Media download $jobId cancelled (pause); partial data kept for resume")
             YtDlpClient.cancelActive()
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Any failure — including Errors from the yt-dlp / transcode path —
+            // is a clean worker failure with a notification, never a crash.
             logger.error("Media download $jobId failed", e)
-            notifyFinished(jobId, null, null, success = false)
+            runCatching { notifyFinished(jobId, null, null, success = false) }
             Result.failure()
         } finally {
             // Only delete temp files when the work actually finished (success or final
@@ -156,7 +158,7 @@ class MediaDownloadWorker(
         }
         val height = try {
             MediaTranscoder.videoHeight(downloaded)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             0
         }
         if (height <= MediaTranscoder.TARGET_HEIGHT) {
@@ -165,7 +167,7 @@ class MediaDownloadWorker(
         val convertedFile = File(jobDir(jobId), "converted.mp4")
         val ok = try {
             MediaTranscoder.convertTo360pH265(applicationContext, downloaded, convertedFile)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             logger.error("360p conversion failed for ${job.fileName}", e)
             false
         }

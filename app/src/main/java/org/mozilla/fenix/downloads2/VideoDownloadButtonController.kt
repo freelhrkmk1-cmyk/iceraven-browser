@@ -1,0 +1,116 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+package org.mozilla.fenix.downloads2
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import mozilla.components.browser.state.store.BrowserStore
+import mozilla.components.concept.engine.EngineSession
+import mozilla.components.concept.engine.webextension.Port
+import mozilla.components.concept.engine.webextension.WebExtensionRuntime
+import mozilla.components.lib.state.ext.flow
+import mozilla.components.support.base.log.logger.Logger
+import org.json.JSONObject
+import org.mozilla.fenix.yxbridge.YxBridgeController
+import org.mozilla.fenix.yxbridge.YxBridgeListener
+import org.mozilla.fenix.yxbridge.YxBridgeRouter
+
+/**
+ * Native side of the floating video download button (YX "Tải video", IDM-style).
+ *
+ * The button itself lives in the page: the YX Bridge content script shows a small
+ * "↓ Tải video" pill on the biggest visible `<video>` (see `yx-bridge-content.js`).
+ * A tap on it sends `yx.videoDownloadTap` `{url, title}` over the bridge port;
+ * this controller resolves the tab from the port's engine session and opens the
+ * same [MediaDownloadDialogFragment] as the menu / long-press entries, with the
+ * video URL already known (no page scan needed).
+ *
+ * Lifetime: owned by `HomeActivity` (its `lifecycleScope`), mirroring
+ * [org.mozilla.fenix.chinese.ChineseTapLookupController]. When the scope ends the
+ * router listener is removed, so a tap can never call back into a destroyed
+ * activity. The bridge install itself is app-wide and idempotent.
+ *
+ * @param engine Engine runtime the bridge extension is installed in.
+ * @param store Browser store, used to map a port's engine session back to its tab.
+ * @param scope Coroutine scope tied to the owning activity's lifetime.
+ * @param onVideoDownloadTap Called with (tabId, videoUrl, title) when the user taps
+ *   the floating button. The activity opens the download dialog from it.
+ */
+class VideoDownloadButtonController(
+    engine: WebExtensionRuntime,
+    private val store: BrowserStore,
+    private val scope: CoroutineScope,
+    private val onVideoDownloadTap: (tabId: String, url: String, title: String) -> Unit,
+) {
+    private val logger = Logger("yx-media-floatbtn")
+
+    private val bridge = YxBridgeController(engine)
+
+    /** Sessions the router is already registered for (pruned as tabs close). */
+    private val registeredSessions = HashSet<EngineSession>()
+
+    private val routerListener: YxBridgeListener = { type, payload, port ->
+        if (type == "yx.videoDownloadTap") {
+            onVideoDownloadTap(payload, port)
+        }
+    }
+
+    init {
+        // The router holds listeners statically: drop ours when the owning
+        // activity's scope ends, or taps would call back into a dead activity.
+        scope.coroutineContext[Job]?.invokeOnCompletion {
+            TAP_TYPES.forEach { YxBridgeRouter.removeListener(it, routerListener) }
+        }
+    }
+
+    /** Installs the bridge and starts watching tab sessions. Safe to call once. */
+    fun start() {
+        bridge.install(
+            onReady = {
+                scope.launch { registerAllSessions() }
+            },
+            onError = { logger.error("Failed to install YX Bridge for video download button", it) },
+        )
+        scope.launch {
+            store.flow()
+                .map { state ->
+                    (state.tabs + state.customTabs)
+                        .mapNotNull { it.engineState.engineSession }
+                }
+                .distinctUntilChanged()
+                .collect { sessions -> registerAllSessions(sessions) }
+        }
+    }
+
+    private fun registerAllSessions(sessions: List<EngineSession>? = null) {
+        val current = sessions ?: (store.state.tabs + store.state.customTabs)
+            .mapNotNull { it.engineState.engineSession }
+        registeredSessions.retainAll(current.toSet())
+        current.forEach { session ->
+            if (registeredSessions.add(session)) {
+                bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
+            }
+        }
+    }
+
+    private fun onVideoDownloadTap(payload: JSONObject, port: Port) {
+        val url = payload.optString("url", "")
+        if (url.isEmpty()) {
+            return
+        }
+        val session = port.engineSession ?: return
+        val tabId = (store.state.tabs + store.state.customTabs)
+            .find { it.engineState.engineSession == session }?.id ?: return
+        onVideoDownloadTap(tabId, url, payload.optString("title", ""))
+    }
+
+    companion object {
+        /** Bridge message types this controller listens for (via the shared router). */
+        val TAP_TYPES: Set<String> = setOf("yx.videoDownloadTap")
+    }
+}
