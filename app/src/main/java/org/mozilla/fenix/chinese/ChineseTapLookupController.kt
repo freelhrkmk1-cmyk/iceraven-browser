@@ -101,7 +101,10 @@ class ChineseTapLookupController(
     fun start() {
         bridge.install(
             onReady = {
-                scope.launch { registerAllSessions() }
+                scope.launch {
+                    runCatching { registerAllSessions() }
+                        .onFailure { logger.error("Tap lookup register failed", it) }
+                }
             },
             onError = { logger.error("Failed to install YX Bridge for tap lookup", it) },
         )
@@ -112,7 +115,10 @@ class ChineseTapLookupController(
                         .mapNotNull { it.engineState.engineSession }
                 }
                 .distinctUntilChanged()
-                .collect { sessions -> registerAllSessions(sessions) }
+                .collect { sessions ->
+                    runCatching { registerAllSessions(sessions) }
+                        .onFailure { logger.error("Tap lookup session update failed", it) }
+                }
         }
     }
 
@@ -122,13 +128,15 @@ class ChineseTapLookupController(
         registeredSessions.retainAll(current.toSet())
         current.forEach { session ->
             if (registeredSessions.add(session)) {
-                bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
-                // Port already connected (page loaded before we registered):
-                // enable now. Otherwise the page's `yx.ready` hello enables it
-                // when the port connects.
-                if (bridge.isPortConnected(session)) {
-                    sendEnable(session)
-                }
+                runCatching {
+                    bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
+                    // Port already connected (page loaded before we registered):
+                    // enable now. Otherwise the page's `yx.ready` hello enables it
+                    // when the port connects.
+                    if (bridge.isPortConnected(session)) {
+                        sendEnable(session)
+                    }
+                }.onFailure { logger.error("Failed to register tap lookup handler", it) }
             }
         }
     }

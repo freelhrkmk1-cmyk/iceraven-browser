@@ -60,8 +60,15 @@ class YxBridgeController(
         )
 
     /**
-     * Installs the YX Bridge extension if it is not installed yet. Safe to call repeatedly;
-     * the underlying controller caches the installed extension.
+     * Installs the YX Bridge extension if it is not installed yet.
+     *
+     * Single-flight, process-wide (see companion): several features share this
+     * bridge, and two controllers used to call install() back-to-back at
+     * startup, before either install had completed, so the engine was asked
+     * twice to install the same extension id — and the app crashed on launch.
+     * Only one install ever runs now; later callers either get the installed
+     * extension immediately or have their onReady queued until it completes.
+     * Any failure (including a synchronous throw) goes to onError, never out.
      *
      * Note: content scripts only run in pages loaded *after* the extension is installed
      * (or in already-open tabs once Gecko injects the script — not guaranteed). Callers that
@@ -72,7 +79,54 @@ class YxBridgeController(
         onReady: (WebExtension) -> Unit = {},
         onError: (Throwable) -> Unit = { logger.error("Failed to install YX Bridge extension", it) },
     ) {
-        extensionController.install(engine, onSuccess = onReady, onError = onError)
+        var queued = false
+        var already: WebExtension? = null
+        synchronized(installLock) {
+            already = installedExtension
+            if (already == null) {
+                if (installInFlight) {
+                    pendingReady.add(onReady)
+                    queued = true
+                } else {
+                    installInFlight = true
+                }
+            }
+        }
+        if (queued) {
+            return
+        }
+        already?.let {
+            runCatching { onReady(it) }
+            return
+        }
+        try {
+            extensionController.install(
+                engine,
+                onSuccess = { ext ->
+                    val waiting: List<(WebExtension) -> Unit> = synchronized(installLock) {
+                        installInFlight = false
+                        installedExtension = ext
+                        pendingReady.toList().also { pendingReady.clear() }
+                    }
+                    runCatching { onReady(ext) }
+                    waiting.forEach { cb -> runCatching { cb(ext) } }
+                },
+                onError = { throwable ->
+                    synchronized(installLock) {
+                        installInFlight = false
+                        pendingReady.clear()
+                    }
+                    runCatching { onError(throwable) }
+                },
+            )
+        } catch (t: Throwable) {
+            synchronized(installLock) {
+                installInFlight = false
+                pendingReady.clear()
+            }
+            logger.error("YX Bridge install threw synchronously", t)
+            runCatching { onError(t) }
+        }
     }
 
     /**
@@ -89,7 +143,13 @@ class YxBridgeController(
         handler: MessageHandler,
         port: String = DEFAULT_PORT,
     ) {
-        extensionController.registerContentMessageHandler(session, handler, port)
+        try {
+            extensionController.registerContentMessageHandler(session, handler, port)
+        } catch (t: Throwable) {
+            // Registering touches the Gecko session; a closing/restored session
+            // must never take the caller (or the app) down with it.
+            logger.error("Failed to register YX Bridge content handler", t)
+        }
     }
 
     /**
@@ -143,8 +203,14 @@ class YxBridgeController(
             logger.debug("YX Bridge: no port connected, message not sent: ${message.optString("type")}")
             return false
         }
-        extensionController.sendContentMessage(message, session, port)
-        return true
+        return try {
+            extensionController.sendContentMessage(message, session, port)
+            true
+        } catch (t: Throwable) {
+            // A dead port must not crash the sender.
+            logger.error("Failed to send YX Bridge message: ${message.optString("type")}", t)
+            false
+        }
     }
 
     /** Whether the content script port is connected for [session]. */
@@ -168,6 +234,22 @@ class YxBridgeController(
 
         /** Default (and currently only) native port name. Must match `connectNative(...)` in the content script. */
         const val DEFAULT_PORT = "yxNovel"
+
+        /**
+         * Guards the single-flight install state below. Two controllers used to
+         * install the bridge back-to-back at startup and the app crashed on
+         * launch; only one install may run per process now.
+         */
+        private val installLock = Any()
+
+        /** True while the one process-wide bridge install is running. */
+        private var installInFlight = false
+
+        /** The installed extension once the single install completes. */
+        private var installedExtension: WebExtension? = null
+
+        /** onReady callbacks queued while the single install is in flight. */
+        private val pendingReady = mutableListOf<(WebExtension) -> Unit>()
     }
 }
 

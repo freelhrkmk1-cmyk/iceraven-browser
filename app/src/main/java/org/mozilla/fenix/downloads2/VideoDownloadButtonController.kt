@@ -68,14 +68,19 @@ class VideoDownloadButtonController(
         }
     }
 
-    /** Installs the bridge and starts watching tab sessions. Safe to call once. */
+    /** Whether the bridge install has been started (once, lazily — see [start]). */
+    private var started = false
+
+    /**
+     * Starts watching tab sessions. LAZY: the bridge is only installed once a
+     * real web page is open — never at app startup. (Installing it in
+     * HomeActivity.onCreate, next to the tap-lookup controller's install,
+     * asked the engine twice to install the same extension id, and the app
+     * crashed on launch.) Sessions are registered as tabs appear; registering
+     * before install only stores the handler, so nothing is lost by waiting.
+     * A failure here is logged, never thrown — this runs at startup.
+     */
     fun start() {
-        bridge.install(
-            onReady = {
-                scope.launch { registerAllSessions() }
-            },
-            onError = { logger.error("Failed to install YX Bridge for video download button", it) },
-        )
         scope.launch {
             store.flow()
                 .map { state ->
@@ -83,8 +88,38 @@ class VideoDownloadButtonController(
                         .mapNotNull { it.engineState.engineSession }
                 }
                 .distinctUntilChanged()
-                .collect { sessions -> registerAllSessions(sessions) }
+                .collect { sessions ->
+                    runCatching {
+                        val hasWebPage = (store.state.tabs + store.state.customTabs)
+                            .any { it.content.url.startsWith("http") }
+                        if (hasWebPage) {
+                            ensureStarted()
+                        }
+                        registerAllSessions(sessions)
+                    }.onFailure { logger.error("Video download button session update failed", it) }
+                }
         }
+    }
+
+    /** Installs the bridge once (single-flight via [YxBridgeController]). */
+    private fun ensureStarted() {
+        if (started) {
+            return
+        }
+        started = true
+        bridge.install(
+            onReady = {
+                scope.launch {
+                    runCatching { registerAllSessions() }
+                        .onFailure { logger.error("Video download button register failed", it) }
+                }
+            },
+            onError = {
+                // Let a later navigation retry the install.
+                started = false
+                logger.error("Failed to install YX Bridge for video download button", it)
+            },
+        )
     }
 
     private fun registerAllSessions(sessions: List<EngineSession>? = null) {
@@ -93,7 +128,9 @@ class VideoDownloadButtonController(
         registeredSessions.retainAll(current.toSet())
         current.forEach { session ->
             if (registeredSessions.add(session)) {
-                bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
+                runCatching {
+                    bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
+                }.onFailure { logger.error("Failed to register video download button handler", it) }
             }
         }
     }

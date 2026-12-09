@@ -554,23 +554,30 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
         // YX Chinese learning Phase 2 (tap-a-character). The bridge install is
         // async and idempotent; pages loaded afterwards get the content script,
         // and the controller enables tap lookup per tab (see the controller).
-        chineseTapLookupController = ChineseTapLookupController(
-            engine = components.core.engine,
-            store = components.core.store,
-            dictionary = components.chineseDictionary,
-            scope = lifecycleScope,
-            onLookupRequested = ::showChineseLookup,
-        ).also { it.start() }
+        // Guarded: a failure here must never crash app launch.
+        chineseTapLookupController = runCatching {
+            ChineseTapLookupController(
+                engine = components.core.engine,
+                store = components.core.store,
+                dictionary = components.chineseDictionary,
+                scope = lifecycleScope,
+                onLookupRequested = ::showChineseLookup,
+            ).also { it.start() }
+        }.onFailure { logger.error("Failed to start Chinese tap lookup", it) }.getOrNull()
 
         // YX floating video download button (IDM-style). Same activity-scoped
         // pattern as the tap lookup above; a tap opens the download dialog
-        // with the video URL already known (no page scan needed).
-        videoDownloadButtonController = VideoDownloadButtonController(
-            engine = components.core.engine,
-            store = components.core.store,
-            scope = lifecycleScope,
-            onVideoDownloadTap = ::showVideoDownloadDialog,
-        ).also { it.start() }
+        // with the video URL already known (no page scan needed). The button
+        // controller installs the bridge lazily, only once a web page is open
+        // — never at startup. Guarded like the lookup above.
+        videoDownloadButtonController = runCatching {
+            VideoDownloadButtonController(
+                engine = components.core.engine,
+                store = components.core.store,
+                scope = lifecycleScope,
+                onVideoDownloadTap = ::showVideoDownloadDialog,
+            ).also { it.start() }
+        }.onFailure { logger.error("Failed to start video download button", it) }.getOrNull()
 
         // Changing a language on the Language screen restarts the activity, but the activity keeps
         // the old layout direction. We have to update the direction manually.
