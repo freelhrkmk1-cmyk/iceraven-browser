@@ -21,6 +21,11 @@
     <string name="novel_download_status_assembling">Đang ghép file TXT…</string>
     <string name="novel_download_status_done">Đã lưu: %1$s</string>
     <string name="novel_download_status_done_missing">Đã lưu: %1$s (thiếu %2$d chương)</string>
+    <!-- Done with a verified file size, e.g. "Đã lưu: Truyen.txt (1,2 MB)". -->
+    <string name="novel_download_status_done_size">Đã lưu: %1$s (%2$s)</string>
+    <string name="novel_download_status_done_missing_size">Đã lưu: %1$s (%2$s, thiếu %3$d chương)</string>
+    <!-- Save failed: %1$s is a short plain detail (which step failed). -->
+    <string name="novel_download_error_save_failed">Không lưu được file vào thư mục Tải xuống: %1$s. Hãy thử tải lại.</string>
     <string name="novel_download_status_error">Lỗi: %1$s</string>
     <string name="novel_download_scope_all">Tải tất cả chương</string>
     <string name="novel_download_scope_range">Tải theo khoảng</string>

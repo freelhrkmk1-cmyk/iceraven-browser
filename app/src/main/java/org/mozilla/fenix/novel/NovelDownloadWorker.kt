@@ -51,29 +51,69 @@ class NovelDownloadWorker(
         val title = inputData.getString(KEY_TITLE) ?: jobId
         val fileName = inputData.getString(KEY_FILE_NAME) ?: NovelTextCleaner.sanitizeFileName(title)
         return try {
-            val uri = assembleAndSave(jobId, title, fileName)
-            if (uri != null) {
-                notifyFinished(fileName, uri, success = true)
-                Result.success()
+            val result = assembleAndSave(jobId, title, fileName)
+            if (result.uri != null && result.bytesWritten > 0) {
+                notifyFinished(fileName, result.uri, success = true)
+                Result.success(
+                    androidx.work.Data.Builder()
+                        .putString(OUTPUT_URI, result.uri.toString())
+                        .putLong(OUTPUT_BYTES, result.bytesWritten)
+                        .build(),
+                )
             } else {
+                val message = result.failureMessage
+                    ?: applicationContext.getString(R.string.novel_download_status_error, "ghép file")
                 notifyFinished(fileName, null, success = false)
-                Result.failure()
+                Result.failure(
+                    androidx.work.Data.Builder()
+                        .putString(OUTPUT_FAILURE_MESSAGE, message)
+                        .build(),
+                )
             }
         } catch (e: Exception) {
             logger.error("Failed to assemble novel TXT for job $jobId", e)
             notifyFinished(fileName, null, success = false)
-            Result.failure()
+            Result.failure(
+                androidx.work.Data.Builder()
+                    .putString(
+                        OUTPUT_FAILURE_MESSAGE,
+                        applicationContext.getString(R.string.novel_download_error_save_failed, "lỗi không rõ"),
+                    )
+                    .build(),
+            )
         } finally {
             deleteJobDir(jobId)
         }
     }
 
-    private fun assembleAndSave(jobId: String, title: String, fileName: String): Uri? {
+    /**
+     * Result of [assembleAndSave]. [uri] is non-null only when the TXT was
+     * written AND re-opened afterwards and confirmed present and non-empty —
+     * a MediaStore insert can report success while the file never becomes
+     * visible in Downloads, and the dialog must never claim "Đã lưu" for a
+     * file that is not really there (2026-12-10: dialog said saved, Downloads
+     * was empty). [failureMessage] is a user-facing Vietnamese reason when
+     * [uri] is null.
+     */
+    private data class AssembleResult(
+        val uri: Uri?,
+        val bytesWritten: Long,
+        val failureMessage: String?,
+    )
+
+    private fun assembleAndSave(jobId: String, title: String, fileName: String): AssembleResult {
         val jobDir = File(File(applicationContext.cacheDir, NovelDownloadController.JOB_DIR_NAME), jobId)
         val manifestFile = File(jobDir, NovelDownloadController.MANIFEST_FILE_NAME)
         if (!manifestFile.exists()) {
             logger.error("Novel job manifest missing: $manifestFile")
-            return null
+            return AssembleResult(
+                uri = null,
+                bytesWritten = 0,
+                failureMessage = applicationContext.getString(
+                    R.string.novel_download_error_save_failed,
+                    "file tạm bị mất",
+                ),
+            )
         }
         val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
         val keywords = NovelAdKeywordsRepository(applicationContext).getKeywords()
@@ -103,7 +143,14 @@ class NovelDownloadWorker(
         }
         if (chapters.isEmpty()) {
             logger.error("Novel job $jobId has no readable chapters")
-            return null
+            return AssembleResult(
+                uri = null,
+                bytesWritten = 0,
+                failureMessage = applicationContext.getString(
+                    R.string.novel_download_error_save_failed,
+                    "không đọc được chương nào",
+                ),
+            )
         }
 
         val missing = ArrayList<Pair<String, String>>()
@@ -117,10 +164,53 @@ class NovelDownloadWorker(
         val txt = NovelTextCleaner.assembleTxt(title, chapters, missing)
         val bytes = txt.toByteArray(Charsets.UTF_8)
 
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             saveToMediaStoreDownloads(fileName, bytes)
         } else {
             saveToLegacyDownloads(fileName, bytes)
+        }
+        if (uri == null) {
+            return AssembleResult(
+                uri = null,
+                bytesWritten = 0,
+                failureMessage = applicationContext.getString(
+                    R.string.novel_download_error_save_failed,
+                    "không ghi được file",
+                ),
+            )
+        }
+        // Verify the write: re-open the entry we just wrote and confirm it is
+        // really there and non-empty before reporting success.
+        val verifiedSize = verifyWrittenFile(uri)
+        if (verifiedSize <= 0) {
+            logger.error("Novel TXT at $uri did not verify after write (size=$verifiedSize)")
+            runCatching { applicationContext.contentResolver.delete(uri, null, null) }
+            return AssembleResult(
+                uri = null,
+                bytesWritten = 0,
+                failureMessage = applicationContext.getString(
+                    R.string.novel_download_error_save_failed,
+                    "ghi xong nhưng không thấy file",
+                ),
+            )
+        }
+        return AssembleResult(uri = uri, bytesWritten = verifiedSize, failureMessage = null)
+    }
+
+    /**
+     * Re-opens a just-written Downloads entry and returns its size in bytes,
+     * or -1 when it cannot be opened or is empty. A MediaStore write can look
+     * successful while the file never lands in Downloads — this is what
+     * separates a real "Đã lưu" from a false one.
+     */
+    private fun verifyWrittenFile(uri: Uri): Long {
+        return try {
+            applicationContext.contentResolver.openFileDescriptor(uri, "r")?.use {
+                it.statSize
+            } ?: -1L
+        } catch (e: Exception) {
+            logger.error("Failed to verify novel TXT at $uri", e)
+            -1L
         }
     }
 
@@ -231,6 +321,15 @@ class NovelDownloadWorker(
 
         const val PROGRESS_DONE = "progressDone"
         const val PROGRESS_TOTAL = "progressTotal"
+
+        /** Output Data on success: the MediaStore Uri of the saved TXT. */
+        const val OUTPUT_URI = "outputUri"
+
+        /** Output Data on success: verified size in bytes of the saved TXT. */
+        const val OUTPUT_BYTES = "outputBytes"
+
+        /** Output Data on failure: user-facing Vietnamese reason. */
+        const val OUTPUT_FAILURE_MESSAGE = "failureMessage"
 
         private const val CHANNEL_ID = "yx_novel_downloads"
     }

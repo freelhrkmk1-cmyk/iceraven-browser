@@ -64,9 +64,14 @@ object NovelTextCleaner {
     /**
      * Makes a safe file name from the novel title: strips characters illegal on Android /
      * Windows, collapses whitespace, caps length, and appends ".txt".
+     *
+     * Sites often put two near-identical names in the heading, e.g.
+     * "Võ Thần Chúa Tể / Vũ Thần Chúa Tể" — without de-duplication the file
+     * would be named with the title twice. A trailing " / " segment is
+     * dropped when most of its words already appear in the first segment.
      */
     fun sanitizeFileName(title: String): String {
-        val cleaned = title
+        val cleaned = dedupeTitle(title)
             .replace(Regex("""[\\/:*?"<>|]"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()
@@ -74,5 +79,49 @@ object NovelTextCleaner {
             .take(80)
             .ifEmpty { "truyen" }
         return "$cleaned.txt"
+    }
+
+    /**
+     * Drops a trailing " / " segment of [title] when it is (nearly) the same
+     * title again. Repeated while it applies ("A / A / A" → "A").
+     */
+    fun dedupeTitle(title: String): String {
+        var result = title.trim()
+        while (true) {
+            val idx = result.lastIndexOf(" / ")
+            if (idx < 0) {
+                break
+            }
+            val head = result.substring(0, idx).trim()
+            val tail = result.substring(idx + 3).trim()
+            if (head.isEmpty() || tail.isEmpty() || !isNearDuplicate(head, tail)) {
+                break
+            }
+            result = head
+        }
+        return result
+    }
+
+    /** True when at least half of [tail]'s words already appear in [head]. */
+    private fun isNearDuplicate(head: String, tail: String): Boolean {
+        val headWords = head.lowercase().split(Regex("""\s+""")).toSet()
+        val tailWords = tail.lowercase().split(Regex("""\s+""")).toSet()
+        if (headWords.isEmpty() || tailWords.isEmpty()) {
+            return false
+        }
+        val overlap = tailWords.intersect(headWords).size
+        return overlap * 2 >= tailWords.size
+    }
+
+    /** Human-readable size for the "Đã lưu" message, e.g. "1,2 MB". */
+    fun formatSize(bytes: Long): String {
+        if (bytes < 1024) {
+            return "$bytes B"
+        }
+        val kb = bytes / 1024.0
+        if (kb < 1024) {
+            return String.format(java.util.Locale.US, "%.1f KB", kb)
+        }
+        return String.format(java.util.Locale.US, "%.1f MB", kb / 1024.0)
     }
 }

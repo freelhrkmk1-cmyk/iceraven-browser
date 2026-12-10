@@ -101,14 +101,20 @@ object YtDlpClient {
     }
 
     /**
-     * Extracts the available formats for [pageUrl] (no download). Returns the picker
+     * Extracts the available formats for [extractUrl] (no download). Returns the picker
      * options, recommended (lightest clear) choice first.
+     *
+     * [extractUrl] is the URL yt-dlp extracts: a page URL on hosts it supports,
+     * or a direct manifest / media URL found by the page scan. It must never be
+     * a page URL on a host yt-dlp cannot extract — callers guard that.
      *
      * Throws [YtDlpException] when the site cannot be extracted (unsupported site,
      * login wall, or a YouTube JS challenge the bundled yt-dlp cannot solve — see the
-     * known limitations in the Batch B report).
+     * known limitations in the Batch B report). The message is always a plain
+     * Vietnamese sentence: yt-dlp's raw stderr ("WARNING: [generic] ... ERROR:
+     * Unsupported URL: ...") used to be shown verbatim in the dialog.
      */
-    fun getFormats(context: Context, pageUrl: String): List<MediaFormatOption> {
+    fun getFormats(context: Context, extractUrl: String): List<MediaFormatOption> {
         // Every failure mode — init failure, extraction failure, JSON parse
         // failure, and any Error the library raises — becomes a YtDlpException
         // with a readable message. Nothing here may crash the app: this runs
@@ -116,7 +122,7 @@ object YtDlpClient {
         try {
             ensureInitialized(context)
             maybeUpdateYtDlp(context)
-            val request = YoutubeDLRequest(pageUrl).apply {
+            val request = YoutubeDLRequest(extractUrl).apply {
                 addOption("--no-playlist")
                 addOption("--no-update")
             }
@@ -129,13 +135,20 @@ object YtDlpClient {
         } catch (e: YtDlpException) {
             throw e
         } catch (e: Throwable) {
-            logger.error("yt-dlp getFormats failed for $pageUrl", e)
-            throw YtDlpException("Không lấy được định dạng của link này: ${e.message ?: e.javaClass.simpleName}")
+            logger.error("yt-dlp getFormats failed for $extractUrl", e)
+            val raw = e.message ?: ""
+            throw YtDlpException(
+                if (raw.contains("Unsupported URL") || raw.contains("ERROR:") || raw.contains("WARNING:")) {
+                    context.getString(R.string.media_download_ytdlp_failed)
+                } else {
+                    context.getString(R.string.media_download_no_formats)
+                },
+            )
         }
     }
 
     /**
-     * Downloads [pageUrl] with the yt-dlp format selector [formatSelector] into
+     * Downloads [extractUrl] with the yt-dlp format selector [formatSelector] into
      * [outputDir] as [outputName] (extension is decided by yt-dlp + ffmpeg merge).
      * Calls [onProgress] with 0..1000 permille. Returns the downloaded file, or null
      * when yt-dlp exited non-zero. Supports resume: yt-dlp `--continue` reuses the
@@ -146,7 +159,7 @@ object YtDlpClient {
      */
     fun download(
         context: Context,
-        pageUrl: String,
+        extractUrl: String,
         formatSelector: String,
         outputDir: File,
         outputName: String,
@@ -157,7 +170,7 @@ object YtDlpClient {
         val processId = UUID.randomUUID().toString()
         activeProcessId = processId
         return try {
-            val request = YoutubeDLRequest(pageUrl).apply {
+            val request = YoutubeDLRequest(extractUrl).apply {
                 addOption("-f", formatSelector)
                 addOption("--merge-output-format", "mp4")
                 addOption("--no-playlist")
@@ -181,7 +194,7 @@ object YtDlpClient {
                 ?.filter { it.isFile && it.name.startsWith("$outputName.") && !it.name.endsWith(".part") }
                 ?.maxByOrNull { it.lastModified() }
         } catch (e: Throwable) {
-            logger.error("yt-dlp download failed for $pageUrl", e)
+            logger.error("yt-dlp download failed for $extractUrl", e)
             null
         } finally {
             if (activeProcessId == processId) {

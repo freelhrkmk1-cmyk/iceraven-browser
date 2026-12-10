@@ -51,9 +51,6 @@ class VideoDownloadButtonController(
 
     private val bridge = YxBridgeController(engine)
 
-    /** Sessions the router is already registered for (pruned as tabs close). */
-    private val registeredSessions = HashSet<EngineSession>()
-
     private val routerListener: YxBridgeListener = { type, payload, port ->
         if (type == "yx.videoDownloadTap") {
             onVideoDownloadTap(payload, port)
@@ -125,13 +122,21 @@ class VideoDownloadButtonController(
     private fun registerAllSessions(sessions: List<EngineSession>? = null) {
         val current = sessions ?: (store.state.tabs + store.state.customTabs)
             .mapNotNull { it.engineState.engineSession }
-        registeredSessions.retainAll(current.toSet())
+        // Re-register EVERY time, never skip a session seen before:
+        // BuiltInWebExtensionController keeps only the LAST registration made
+        // before the bridge install completes (one stored lambda), so a
+        // session registered during the install window can silently end up
+        // with no message delegate at all — its pill taps then go nowhere
+        // while the button still shows (2026-12-10: pill visible on
+        // hoathinh3d.si, tap did nothing). Setting the same delegate again
+        // is harmless (same router object; the router listener set is
+        // idempotent), and the install-ready callback below re-registers
+        // every current session, which is exactly the retry the old
+        // "already registered" gate defeated.
         current.forEach { session ->
-            if (registeredSessions.add(session)) {
-                runCatching {
-                    bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
-                }.onFailure { logger.error("Failed to register video download button handler", it) }
-            }
+            runCatching {
+                bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
+            }.onFailure { logger.error("Failed to register video download button handler", it) }
         }
     }
 

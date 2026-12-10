@@ -126,9 +126,21 @@ class MediaDownloadWorker(
             }
             MediaDownloadSource.YTDLP -> {
                 withContext(Dispatchers.IO) {
+                    // Extract from the MEDIA url when it is a real http(s) URL
+                    // (manifest / direct file found by the scan) — the page URL
+                    // is only the fallback for blob: media on hosts yt-dlp can
+                    // extract (YouTube / TikTok / Facebook). Downloading with
+                    // the page URL unconditionally made every non-hard host
+                    // fail: yt-dlp cannot extract e.g. hoathinh3d.si pages
+                    // even when getFormats already succeeded on the manifest.
+                    val extractUrl = when {
+                        job.mediaUrl.startsWith("http") -> job.mediaUrl
+                        job.pageUrl.isNotEmpty() -> job.pageUrl
+                        else -> job.mediaUrl
+                    }
                     YtDlpClient.download(
                         context = applicationContext,
-                        pageUrl = job.pageUrl.ifEmpty { job.mediaUrl },
+                        extractUrl = extractUrl,
                         formatSelector = job.ytDlpFormatId ?: "best",
                         outputDir = jobDir,
                         outputName = "download",
@@ -210,6 +222,20 @@ class MediaDownloadWorker(
             -1L
         }
         if (written < 0 || !contentResolver.clearPendingFlag(uri)) {
+            contentResolver.delete(uri, null, null)
+            return null
+        }
+        // Same lesson as the novel TXT save (2026-12-10: dialog said saved,
+        // Downloads was empty): re-open the entry and confirm it is really
+        // there and non-empty before claiming success.
+        val verifiedSize = try {
+            contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+        } catch (e: Exception) {
+            logger.error("Failed to verify ${job.fileName} at $uri", e)
+            -1L
+        }
+        if (verifiedSize <= 0) {
+            logger.error("Downloaded file at $uri did not verify after write (size=$verifiedSize)")
             contentResolver.delete(uri, null, null)
             return null
         }

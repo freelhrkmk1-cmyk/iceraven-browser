@@ -47,10 +47,12 @@ sealed interface NovelDownloadState {
     /** All chapters fetched; the WorkManager job is assembling the TXT file. */
     data object Assembling : NovelDownloadState
 
-    /** TXT file written to Downloads. */
+    /** TXT file written to Downloads and verified present and non-empty. */
     data class Done(
         val fileName: String,
         val missingChapters: Int,
+        /** Verified size in bytes of the saved file (0 when unknown). */
+        val fileSizeBytes: Long = 0,
     ) : NovelDownloadState
 
     /** The job failed. [message] is already user-facing (Vietnamese). */

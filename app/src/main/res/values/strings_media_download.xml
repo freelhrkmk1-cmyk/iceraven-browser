@@ -48,6 +48,8 @@
     <string name="media_download_ytdlp_init_failed">Không khởi động được yt-dlp (thư viện tải video chưa chạy được trên máy này). Hãy thử lại, nếu vẫn lỗi thì khởi động lại app rồi thử lại.</string>
     <string name="media_download_no_formats">Không lấy được định dạng của link này.</string>
     <string name="media_download_ytdlp_failed">Không tải được link này (link không hỗ trợ hoặc cần đăng nhập).</string>
+    <!-- blob: video on a host yt-dlp cannot extract: no direct link to offer. -->
+    <string name="media_download_no_direct_link">Không tìm được link video trực tiếp trên trang này (video chỉ chạy trong trình duyệt). Hãy thử trang khác, hoặc dán link mp4/m3u8 vào ô bên dưới.</string>
 
     <!-- Worker notification -->
     <string name="media_download_notification_channel">Tải video</string>

@@ -72,9 +72,6 @@ class ChineseTapLookupController(
 
     private val bridge = YxBridgeController(engine)
 
-    /** Sessions the router is already registered for (pruned as tabs close). */
-    private val registeredSessions = HashSet<EngineSession>()
-
     /** Monotonic tap counter: only the latest tap may open the sheet. */
     private var lookupSeq = 0
 
@@ -125,19 +122,23 @@ class ChineseTapLookupController(
     private fun registerAllSessions(sessions: List<EngineSession>? = null) {
         val current = sessions ?: (store.state.tabs + store.state.customTabs)
             .mapNotNull { it.engineState.engineSession }
-        registeredSessions.retainAll(current.toSet())
+        // Re-register EVERY time, never skip a session seen before — same
+        // reason as VideoDownloadButtonController: BuiltInWebExtensionController
+        // keeps only the LAST pre-install registration, so a session marked
+        // "registered" during the install window could silently have no
+        // message delegate (tap lookup dead on that tab). Re-registering the
+        // same router is harmless, and re-sending charTapEnable to an
+        // already-connected port is idempotent.
         current.forEach { session ->
-            if (registeredSessions.add(session)) {
-                runCatching {
-                    bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
-                    // Port already connected (page loaded before we registered):
-                    // enable now. Otherwise the page's `yx.ready` hello enables it
-                    // when the port connects.
-                    if (bridge.isPortConnected(session)) {
-                        sendEnable(session)
-                    }
-                }.onFailure { logger.error("Failed to register tap lookup handler", it) }
-            }
+            runCatching {
+                bridge.registerRoutedHandler(session, TAP_TYPES, routerListener)
+                // Port already connected (page loaded before we registered):
+                // enable now. Otherwise the page's `yx.ready` hello enables it
+                // when the port connects.
+                if (bridge.isPortConnected(session)) {
+                    sendEnable(session)
+                }
+            }.onFailure { logger.error("Failed to register tap lookup handler", it) }
         }
     }
 

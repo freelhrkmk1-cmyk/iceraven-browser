@@ -322,10 +322,22 @@ class MediaCaptureController(
      * Long-press entry point: the media URL is already known, so no bridge scan is
      * needed. [tabId] is used only to recover the page URL for yt-dlp fallback
      * (blob: URLs on YouTube / TikTok / Facebook).
+     *
+     * Exception: a `blob:` URL on any OTHER host cannot leave the page, and
+     * yt-dlp cannot extract that host's page either (it fails with
+     * "Unsupported URL") — so scan the page instead, letting the content
+     * script recover the real manifest URL (see `findManifestUrlInPage` in
+     * yx-bridge-content.js). The scan path reports a plain error when no
+     * direct link exists, instead of a yt-dlp failure.
      */
     fun prepareDirect(tabId: String?, url: String, title: String) {
         this.tabId = tabId
         pageUrl = tabId?.let { store.state.findTab(it)?.content?.url } ?: ""
+        if (url.startsWith("blob:") && !isHardHost(pageUrl) && tabId != null) {
+            logger.debug("Blob media on non-hard host, scanning page for the real URL instead")
+            prepare(tabId)
+            return
+        }
         val media = DetectedMedia(
             kind = kindForUrl(url),
             url = url,
@@ -562,11 +574,37 @@ class MediaCaptureController(
                 ),
             )
         }
-        val targetUrl = if (media.url.startsWith("http") && !media.isBlob) media.url else pageUrl
-        if (targetUrl.isEmpty()) {
-            throw YtDlpException(context.getString(R.string.media_download_ytdlp_failed))
+        val targetUrl = if (media.url.startsWith("http") && !media.isBlob) {
+            media.url
+        } else if (isHardHost(pageUrl)) {
+            // blob: / non-http media on a host yt-dlp actually supports
+            // (YouTube / TikTok / Facebook / Instagram): extract the page.
+            if (pageUrl.isEmpty()) {
+                throw YtDlpException(context.getString(R.string.media_download_ytdlp_failed))
+            }
+            pageUrl
+        } else {
+            // blob: / non-http media anywhere else: the page URL is NOT a
+            // fallback — yt-dlp's generic extractor fails on it with
+            // "Unsupported URL" (hoathinh3d.si, 2026-12-10), and showing
+            // that raw stderr to the user is useless. Say plainly that no
+            // direct video link could be found on this page.
+            throw YtDlpException(context.getString(R.string.media_download_no_direct_link))
         }
         return YtDlpClient.getFormats(context, targetUrl)
+    }
+
+    /** True when [url] belongs to a host yt-dlp can extract a page from. */
+    private fun isHardHost(url: String): Boolean {
+        if (url.isEmpty()) {
+            return false
+        }
+        val host = try {
+            android.net.Uri.parse(url).host?.lowercase() ?: ""
+        } catch (e: Exception) {
+            ""
+        }
+        return HARD_HOSTS.any { host.contains(it) }
     }
 
     private fun needsYtDlp(media: DetectedMedia): Boolean {

@@ -352,7 +352,11 @@ class NovelDownloadController(
             _state.value = NovelDownloadState.Assembling
 
             // Wait for the worker to finish so the dialog can show the result.
-            val done = withContext(Dispatchers.IO) {
+            // A SUCCEEDED state alone is not proof the file exists: on
+            // 2026-12-10 the dialog said "Đã lưu" while Downloads was empty.
+            // The worker reports the saved file's Uri + verified size in its
+            // output Data; re-open that Uri here and only then show Done.
+            val finished = withContext(Dispatchers.IO) {
                 var info: WorkInfo?
                 do {
                     delay(WORK_POLL_MS)
@@ -363,15 +367,66 @@ class NovelDownloadController(
                         null
                     }
                 } while (info != null && !info.state.isFinished)
-                info?.state == WorkInfo.State.SUCCEEDED
+                info
             }
-            _state.value = if (done) {
-                NovelDownloadState.Done(fileName = fileName, missingChapters = missing.size)
+            if (finished?.state == WorkInfo.State.SUCCEEDED) {
+                val outputUri = finished.outputData.getString(NovelDownloadWorker.OUTPUT_URI)
+                val outputBytes = finished.outputData.getLong(NovelDownloadWorker.OUTPUT_BYTES, 0)
+                val verifiedSize = verifySavedFile(outputUri, outputBytes)
+                if (verifiedSize > 0) {
+                    _state.value = NovelDownloadState.Done(
+                        fileName = fileName,
+                        missingChapters = missing.size,
+                        fileSizeBytes = verifiedSize,
+                    )
+                } else {
+                    logger.error("Novel worker succeeded but the saved file did not verify (uri=$outputUri, bytes=$outputBytes)")
+                    _state.value = NovelDownloadState.Error(
+                        context.getString(
+                            R.string.novel_download_error_save_failed,
+                            "ghi xong nhưng không thấy file",
+                        ),
+                    )
+                }
             } else {
-                NovelDownloadState.Error(
-                    context.getString(R.string.novel_download_status_error, "ghép file"),
+                val reason = finished?.outputData
+                    ?.getString(NovelDownloadWorker.OUTPUT_FAILURE_MESSAGE)
+                    ?.takeIf { it.isNotEmpty() }
+                _state.value = NovelDownloadState.Error(
+                    reason ?: context.getString(
+                        R.string.novel_download_status_error,
+                        "ghép file",
+                    ),
                 )
             }
+        }
+    }
+
+    /**
+     * Re-opens the file the worker claims it saved and returns its size in
+     * bytes, or -1 when it cannot be opened or is empty. [expectedBytes] is
+     * only a cross-check (a mismatch is logged, the file still counts when
+     * it is non-empty).
+     */
+    private fun verifySavedFile(uriString: String?, expectedBytes: Long): Long {
+        if (uriString.isNullOrEmpty()) {
+            return -1L
+        }
+        return try {
+            context.contentResolver.openFileDescriptor(android.net.Uri.parse(uriString), "r")?.use {
+                val size = it.statSize
+                if (size > 0) {
+                    if (expectedBytes > 0 && size != expectedBytes) {
+                        logger.debug("Saved novel TXT size differs from worker report: $size vs $expectedBytes")
+                    }
+                    size
+                } else {
+                    -1L
+                }
+            } ?: -1L
+        } catch (e: Exception) {
+            logger.error("Failed to verify saved novel TXT at $uriString", e)
+            -1L
         }
     }
 

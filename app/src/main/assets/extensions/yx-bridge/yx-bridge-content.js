@@ -720,8 +720,12 @@
   /* or media bytes.                                                     */
   /*                                                                     */
   /* Notes for the native side:                                          */
-  /*  - `blob:` URLs cannot be downloaded directly; for those items the  */
-  /*    native side must use yt-dlp against the page URL instead.        */
+  /*  - `blob:` URLs cannot be downloaded directly; a blob: video first  */
+  /*    tries to recover its real manifest URL (findManifestUrlInPage).  */
+  /*    When no manifest is found, the native side may use yt-dlp       */
+  /*    against the page URL ONLY on hosts yt-dlp supports (YouTube /    */
+  /*    TikTok / Facebook); on any other host it must say plainly that  */
+  /*    no direct link exists instead of failing with "Unsupported URL". */
   /*  - `.m3u8` / `.mpd` manifests must also go through yt-dlp (the     */
   /*    segmented downloader only handles plain media files).            */
   /*  - The list is capped (MAX_MEDIA_ITEMS) and titles truncated so a   */
@@ -753,6 +757,71 @@
       case "mpd": return "application/dash+xml";
       default: return null;
     }
+  }
+
+  // A manifest URL found anywhere in a page string (player config, data
+  // attribute, JSON blob). Deliberately NOT global, so exec() is stateless.
+  var MANIFEST_URL_PATTERN = /https?:\/\/[^\s"'\\<>]+\.(?:m3u8|mpd)(?:[?#][^\s"'\\<>]*)?/i;
+
+  /* Recover the real stream URL for a <video> whose currentSrc is a blob:
+   * URL (HLS/DASH via hls.js / JW Player / Video.js). A blob: URL cannot
+   * leave the page, and yt-dlp cannot extract most hosts' pages either —
+   * feeding it the page URL fails with "Unsupported URL" (hoathinh3d.si,
+   * 2026-12-10). The manifest is usually reachable from the DOM itself:
+   *  1. a data-* attribute on the video element or an ancestor
+   *     (data-source / data-url / data-src, sometimes JSON-ish), then
+   *  2. an inline <script> holding the player config.
+   * Returns an absolute http(s) manifest URL, or null when nothing is found.
+   * The first script match wins: a wrong manifest is still strictly better
+   * than a blob: URL (which can never download), and the picker shows the
+   * video title so a mismatch is visible before downloading. */
+  function findManifestUrlInPage(videoEl) {
+    var el = videoEl;
+    while (el) {
+      try {
+        var attrs = el.attributes;
+        if (attrs) {
+          for (var i = 0; i < attrs.length; i++) {
+            var value = (attrs[i] && attrs[i].value) || "";
+            if (!value) {
+              continue;
+            }
+            if (MANIFEST_EXTENSIONS.test(value)) {
+              var abs = absoluteUrl(value);
+              if (abs) {
+                return abs;
+              }
+            }
+            var m = MANIFEST_URL_PATTERN.exec(value);
+            if (m) {
+              return m[0];
+            }
+          }
+        }
+      } catch (e) {
+        /* ignore one bad element */
+      }
+      if (el === document.documentElement) {
+        break;
+      }
+      el = el.parentElement;
+    }
+    try {
+      var scripts = document.querySelectorAll("script");
+      for (var s = 0; s < scripts.length; s++) {
+        var text = scripts[s].textContent || "";
+        if (!text) {
+          continue;
+        }
+        var found = MANIFEST_URL_PATTERN.exec(text);
+        if (found) {
+          return found[0];
+        }
+      }
+    } catch (e) {
+      /* ignore */
+    }
+    return null;
   }
 
   function handleScanMedia(requestId) {
@@ -793,6 +862,11 @@
       // <video> / <audio> elements and their <source> children. currentSrc
       // is the URL the element actually plays (may be blob: on YouTube /
       // TikTok / Facebook — the native side routes those through yt-dlp).
+      // A blob: src is unusable outside the page, so first try to recover
+      // the real manifest URL (player config / data attribute); only when
+      // nothing is found is the blob: item reported (the native side then
+      // either extracts the page on a supported host or says plainly that
+      // no direct link exists — never feeds the page URL to yt-dlp blindly).
       var mediaEls = document.querySelectorAll("video, audio");
       mediaEls.forEach(function (el) {
         var kind = el.tagName.toLowerCase() === "video" ? "video" : "audio";
@@ -812,7 +886,16 @@
           src = el.getAttribute("src") || "";
         }
         if (src) {
-          add(kind, src, title, duration);
+          if (src.indexOf("blob:") === 0) {
+            var real = findManifestUrlInPage(el);
+            if (real) {
+              add("manifest", real, title, duration);
+            } else {
+              add(kind, src, title, duration);
+            }
+          } else {
+            add(kind, src, title, duration);
+          }
         }
         el.querySelectorAll("source[src]").forEach(function (source) {
           add(kind, source.getAttribute("src") || "", title, duration);
@@ -1246,6 +1329,18 @@
     }
     if (!src) {
       return;
+    }
+    // A blob: src cannot leave the page: try to recover the real manifest
+    // URL first, so the tap opens the dialog with a downloadable link
+    // instead of a dead blob: URL (hoathinh3d.si, 2026-12-10). When nothing
+    // is found the blob: URL is still posted — the native side then scans
+    // the page (non-hard host) or extracts it (YouTube/TikTok/Facebook),
+    // and reports a plain error rather than a yt-dlp failure.
+    if (src.indexOf("blob:") === 0) {
+      var real = findManifestUrlInPage(videoButtonVideo);
+      if (real) {
+        src = real;
+      }
     }
     var title = "";
     try {

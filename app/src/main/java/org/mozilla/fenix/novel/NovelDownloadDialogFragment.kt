@@ -157,16 +157,30 @@ class NovelDownloadDialogFragment : DialogFragment() {
                 binding.downloadProgressBar.isIndeterminate = true
             }
             is NovelDownloadState.Done -> {
-                binding.novelStatusText.text =
-                    if (state.missingChapters > 0) {
-                        getString(
-                            R.string.novel_download_status_done_missing,
-                            state.fileName,
-                            state.missingChapters,
-                        )
-                    } else {
-                        getString(R.string.novel_download_status_done, state.fileName)
-                    }
+                val sizeText = if (state.fileSizeBytes > 0) {
+                    NovelTextCleaner.formatSize(state.fileSizeBytes)
+                } else {
+                    null
+                }
+                binding.novelStatusText.text = when {
+                    sizeText != null && state.missingChapters > 0 -> getString(
+                        R.string.novel_download_status_done_missing_size,
+                        state.fileName,
+                        sizeText,
+                        state.missingChapters,
+                    )
+                    sizeText != null -> getString(
+                        R.string.novel_download_status_done_size,
+                        state.fileName,
+                        sizeText,
+                    )
+                    state.missingChapters > 0 -> getString(
+                        R.string.novel_download_status_done_missing,
+                        state.fileName,
+                        state.missingChapters,
+                    )
+                    else -> getString(R.string.novel_download_status_done, state.fileName)
+                }
                 setInputsEnabled(false)
                 setProgressVisible(true)
                 binding.downloadProgressBar.isIndeterminate = false
