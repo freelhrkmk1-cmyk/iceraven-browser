@@ -142,8 +142,28 @@ class MediaCaptureController(
             val downloadable = itemsByKey.values.filter { item ->
                 !(item.isBlob && !isHardHost(pageUrl))
             }
-            val result = if (downloadable.isNotEmpty() || firstError == null) {
-                BridgeResult.ScanResult(pageUrl = pageUrl, pageTitle = pageTitle, items = downloadable)
+            // yanhh3d.you (2026-12-10): the merged list can hold BOTH the
+            // top frame's bare `.m3u8` URL (dead — the CDN answers it with
+            // the HTML player page, yt-dlp fails "Unsupported URL") and the
+            // player iframe's good `...m3u8/stream` URL. The floating pill
+            // goes straight to the good one, but the ⋮-menu dialog could
+            // offer the dead bare one first. Drop a manifest URL when
+            // another manifest URL in the same list is exactly that URL
+            // plus a trailing path (X vs X + "/..."). Only manifest items
+            // are considered, so direct .mp4 items are untouched. If the
+            // dedupe would empty the list, keep the original list.
+            val deduped = downloadable.filterNot { item ->
+                item.kind == MediaKind.MANIFEST && downloadable.any { other ->
+                    other !== item &&
+                        other.kind == MediaKind.MANIFEST &&
+                        other.url.length > item.url.length &&
+                        other.url.startsWith(item.url) &&
+                        other.url[item.url.length] == '/'
+                }
+            }
+            val finalItems = if (deduped.isNotEmpty()) deduped else downloadable
+            val result = if (finalItems.isNotEmpty() || firstError == null) {
+                BridgeResult.ScanResult(pageUrl = pageUrl, pageTitle = pageTitle, items = finalItems)
             } else {
                 firstError!!
             }
