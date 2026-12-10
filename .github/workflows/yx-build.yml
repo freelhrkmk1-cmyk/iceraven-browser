@@ -59,7 +59,12 @@ jobs:
         env:
           GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=4g -Xms1g -Xmx7g -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dev/stderr"
         run: |
-          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=YX-1.0 -PdisableOptimization --stacktrace --no-daemon -x lintVitalForkRelease --max-workers=1
+          # -PyxVersionCode pins an explicit versionCode (see app/build.gradle):
+          # the Fennec date formula repeated 2016201146 for two different
+          # commits on 2026-12-10, blocking install-over updates. Bump this
+          # number on every YX release build; it must stay > the last shipped
+          # code (2016201146 as of the 2026-12-10 bridge fix).
+          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=YX-1.0 -PyxVersionCode=2016201200 -PdisableOptimization --stacktrace --no-daemon -x lintVitalForkRelease --max-workers=1
 
       - name: List APKs
         run: |

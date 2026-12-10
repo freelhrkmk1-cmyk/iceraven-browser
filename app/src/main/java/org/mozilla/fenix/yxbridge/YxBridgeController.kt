@@ -103,6 +103,8 @@ class YxBridgeController(
             extensionController.install(
                 engine,
                 onSuccess = { ext ->
+                    val installedVersion = runCatching { ext.getMetadata()?.version }.getOrNull()
+                    logger.debug("YX Bridge installed, manifest version=$installedVersion")
                     val waiting: List<(WebExtension) -> Unit> = synchronized(installLock) {
                         installInFlight = false
                         installedExtension = ext
@@ -226,8 +228,23 @@ class YxBridgeController(
     fun newRequestId(): String = UUID.randomUUID().toString()
 
     companion object {
-        /** Extension id, matching `browser_specific_settings.gecko.id` in the manifest. */
-        const val EXTENSION_ID = "yx-bridge@yx.browser"
+        /**
+         * Extension id, matching `browser_specific_settings.gecko.id` in the manifest.
+         *
+         * History: the original id was `yx-bridge@yx.browser` (manifest 1.0.0/1.0.1),
+         * but that manifest lacked the `geckoViewAddons` permission, so content scripts
+         * could never connectNative — the bridge NEVER connected on a real phone, in
+         * any build. Gecko's ensureBuiltIn only installs if the id is not installed
+         * yet, so merely fixing the manifest would leave every existing install on
+         * the dead record. The id was therefore changed (manifest 1.0.2) so every
+         * install picks up the fixed manifest; the content script self-disables
+         * under a stale record (see the stale-record guard in yx-bridge-content.js).
+         * NEVER change this id without also changing the manifest id to match.
+         */
+        const val EXTENSION_ID = "yx-bridge2@yx.browser"
+
+        /** Manifest version bundled in the APK. Must match `version` in manifest.json. */
+        const val BRIDGE_MANIFEST_VERSION = "1.0.2"
 
         /** Resource URL of the extension inside the APK (see WebExtensionRuntime.installBuiltInWebExtension). */
         const val EXTENSION_URL = "resource://android/assets/extensions/yx-bridge/"

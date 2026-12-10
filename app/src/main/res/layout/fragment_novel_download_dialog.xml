@@ -106,26 +106,33 @@
             android:text="10" />
     </LinearLayout>
 
-    <LinearLayout
+    <!-- Buttons: the keywords button gets its own full-width row. It used to
+         share one horizontal row with Close/Start (weight 1), and on narrow
+         dialogs the other two buttons squeezed it to ~25dp wide, so its long
+         label stacked one letter per line (vertical text). A full-width row
+         makes that impossible. -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/keywordsButton"
+        style="?attr/materialButtonOutlinedStyle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="20dp"
-        android:orientation="horizontal">
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:text="@string/novel_download_manage_keywords" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/keywordsButton"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/novel_download_manage_keywords" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="end"
+        android:orientation="horizontal">
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/closeButton"
             style="?attr/materialButtonOutlinedStyle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
             android:text="@string/novel_download_close" />
 
         <com.google.android.material.button.MaterialButton

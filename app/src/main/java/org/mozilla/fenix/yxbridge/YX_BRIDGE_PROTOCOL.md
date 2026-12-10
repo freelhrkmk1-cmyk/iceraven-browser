@@ -1,10 +1,27 @@
 # YX Bridge — message protocol
 
-The YX Bridge is the single built-in WebExtension (`yx-bridge@yx.browser`) that lets
+The YX Bridge is the single built-in WebExtension (`yx-bridge2@yx.browser`) that lets
 YX features talk to web pages. GeckoView has no `evaluateJS`, so **all** page
 interaction goes through this bridge. There is exactly one extension, one content
 script (`app/src/main/assets/extensions/yx-bridge/yx-bridge-content.js`), and one
 native port (`yxNovel`).
+
+> Manifest / permission history (read before touching the manifest): the
+> original id was `yx-bridge@yx.browser` (manifest 1.0.0/1.0.1), but that
+> manifest lacked the `geckoViewAddons` permission — and content scripts can
+> only use `browser.runtime.connectNative` when the manifest has
+> `geckoViewAddons` **plus** `nativeMessagingFromContent` (GeckoView docs,
+> "Interacting with Web content and WebExtensions"). Without it the port never
+> connects on any site, in any build — which is exactly what happened on real
+> phones until 2026-12-10. Gecko's `ensureBuiltIn` only installs an extension
+> id that is not installed yet, so fixing the manifest alone would leave every
+> existing install on the dead record: the id was therefore changed to
+> `yx-bridge2@yx.browser` (manifest 1.0.2, permissions
+> `nativeMessaging` + `nativeMessagingFromContent` + `geckoViewAddons` +
+> `<all_urls>`), and the content script self-disables under a stale record
+> (stale-record guard at the top of `yx-bridge-content.js`). Rule: **any**
+> future manifest/permission change needs a NEW extension id, or a clean
+> app reinstall — never assume an install-over re-reads the manifest.
 
 Batch B (media / link capture) extends this same bridge: add new `yx.*` message
 types below and a new handler in the feature code. Do NOT create a second

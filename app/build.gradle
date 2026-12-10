@@ -348,7 +348,14 @@ androidComponents {
                 // We use the same version code generator, that we inherited from Fennec, across all channels - even on
                 // channels that never shipped a Fennec build.
                 def abi = output.filters.find { it.filterType == FilterConfiguration.FilterType.ABI }?.identifier ?: "universal"
-                def versionCodeOverride = Config.generateFennecVersionCode(abi)
+                // YX: the Fennec formula is date-based and can repeat the same
+                // code for two different commits (it did: 2016201146 for both
+                // the 06:12 and the 06:48 builds on 2026-12-10), which blocks
+                // install-over updates. Passing -PyxVersionCode=<n> pins an
+                // explicit, strictly increasing code for a release build.
+                def versionCodeOverride = project.hasProperty('yxVersionCode')
+                        ? project.property('yxVersionCode').toString().toInteger()
+                        : Config.generateFennecVersionCode(abi)
                 project.logger.debug("versionCode for $abi = $versionCodeOverride")
                 output.versionName.set(versionName)
                 output.versionCode.set(versionCodeOverride)

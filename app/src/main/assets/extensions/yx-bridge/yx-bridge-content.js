@@ -57,6 +57,38 @@
 (function () {
   "use strict";
 
+  /* ------------------------------------------------------------------ */
+  /* Stale-record guard.                                                  */
+  /*                                                                     */
+  /* Gecko's ensureBuiltIn only installs the extension if it is not     */
+  /* installed yet, so an app update does not re-read the manifest: a    */
+  /* profile that already has the old record keeps its old permissions.  */
+  /* The bridge therefore uses a NEW extension id on every manifest     */
+  /* change (see manifest.json), but the old record's content script     */
+  /* still injects from the same asset directory. If this script         */
+  /* instance runs under a record WITHOUT the geckoViewAddons            */
+  /* permission, connectNative can never succeed there — stay inert so   */
+  /* it cannot shadow the current record's instance (duplicate floating */
+  /* button / duplicate fan-out). Fail-open: if the manifest cannot be  */
+  /* read at all, run normally.                                          */
+  /* ------------------------------------------------------------------ */
+  var EXPECTED_BRIDGE_VERSION = "1.0.2";
+  try {
+    var selfManifest = (typeof browser !== "undefined" && browser.runtime && browser.runtime.getManifest)
+      ? browser.runtime.getManifest()
+      : null;
+    var selfPerms = (selfManifest && selfManifest.permissions) ? selfManifest.permissions : null;
+    var selfVersion = (selfManifest && selfManifest.version) ? selfManifest.version : null;
+    if (selfPerms && selfPerms.indexOf("geckoViewAddons") === -1) {
+      return;
+    }
+    if (selfVersion && selfVersion !== EXPECTED_BRIDGE_VERSION) {
+      return;
+    }
+  } catch (e) {
+    /* manifest unreadable — fail open, run normally. */
+  }
+
   var PORT_NAME = "yxNovel";
   var CHUNK_SIZE = 48 * 1024; // native port messages stay small; chapters are chunked.
   var MAX_FOLLOW_PAGES = 10; // max "next page" hops inside one multi-page chapter.
