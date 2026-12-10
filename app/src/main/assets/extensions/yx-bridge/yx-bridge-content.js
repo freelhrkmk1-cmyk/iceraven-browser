@@ -39,7 +39,8 @@
  *                          "yx.scanMedia", "yx.charTapEnable", "yx.charTapDisable"
  *   - Content -> native:  "yx.scanResult", "yx.chapterChunk", "yx.chapterEnd",
  *                          "yx.mediaResult", "yx.ready", "yx.charAtPoint",
- *                          "yx.charTapEnabled", "yx.charTapDisabled", "yx.error"
+ *                          "yx.charTapEnabled", "yx.charTapDisabled", "yx.error",
+ *                          "yx.scanProgress" (progress of a long scan; not a reply)
  *
  * The script stays inert until the native side talks to it: on connect it only
  * sends one tiny `yx.ready` hello (no DOM reads/writes, no network). The
@@ -465,6 +466,33 @@
       });
   }
 
+  // Fetch a chapter-list page that may be a JSON envelope instead of HTML.
+  // Some novel sites load TOC pages by AJAX and answer {"data": "<html>…"} —
+  // MeTruyenChu's /get/listchap/{bookId}?page={n} does exactly that. If the
+  // response parses as JSON with a string `data` field, parse THAT as the
+  // document; otherwise fall back to parsing the raw text as HTML.
+  function fetchListPage(url) {
+    return fetch(url, { credentials: "include" })
+      .then(function (resp) {
+        if (!resp.ok) {
+          throw new Error("HTTP " + resp.status);
+        }
+        return resp.text();
+      })
+      .then(function (text) {
+        var html = text;
+        try {
+          var parsed = JSON.parse(text);
+          if (parsed && typeof parsed.data === "string") {
+            html = parsed.data;
+          }
+        } catch (e) {
+          /* not JSON — treat the raw text as HTML */
+        }
+        return new DOMParser().parseFromString(html, "text/html");
+      });
+  }
+
   // Chapter links in one document (fetched or live). `baseUrl` is the
   // document's own URL, so relative links resolve against it.
   function collectChaptersFromDoc(doc, selectors, baseUrl) {
@@ -579,6 +607,104 @@
     };
   }
 
+  // Total chapter count stated on a novel page ("Số chương : 6104"), or 0.
+  // Vietnamese sites write thousands with "." or "," ("6.104" = 6104), so
+  // both separators are stripped before parsing.
+  function parseTotalChapters(doc) {
+    var text = "";
+    try {
+      text = (doc.body ? doc.body.textContent || "" : "");
+    } catch (e) {
+      return 0;
+    }
+    var m = /Số chương\s*:?\s*([\d.,]+)/i.exec(text);
+    if (!m) {
+      return 0;
+    }
+    var n = parseInt(m[1].replace(/[.,]/g, ""), 10);
+    return isNaN(n) || n < 1 ? 0 : n;
+  }
+
+  // JS-driven TOC pagination (MeTruyenChu, verified live 2026-12-10): the
+  // numbered page links have NO usable href — every one is
+  // href="javascript:void(0)" with onclick="page(BOOKID, N)" — and clicking
+  // one calls a global function that AJAX-loads the page:
+  //   function page(t, e) { $.ajax({ url: "/get/listchap/" + t + "?page=" + e, ... }) }
+  // The endpoint answers {"data": "<html>…100 chapter links…"}.
+  // Detect it from the live document: (1) a numbered link whose onclick
+  // calls fn(BOOKID, PAGE), (2) an inline script defining that function
+  // with an AJAX url built as "PREFIX" + idVar + "?page=" + pageVar.
+  // Returns { urlFor(page), totalPages } (totalPages 0 = unknown: fetch
+  // sequentially until a short/empty page) or null when not detected.
+  // SITE-DEPENDENT: the onclick + endpoint shape is one site's JS; if the
+  // site changes it, this returns null and the scan falls back to the
+  // URL-pagination / modal paths below — never a crash, never a fake total.
+  function findJsPagination(doc, docUrl) {
+    var fnName = null;
+    var bookId = null;
+    var links = doc.querySelectorAll("a[href]");
+    for (var i = 0; i < links.length; i++) {
+      var onclick = "";
+      try {
+        onclick = links[i].getAttribute("onclick") || "";
+      } catch (e) {
+        /* ignore */
+      }
+      var m = /([A-Za-z_$][\w$]*)\(\s*(\d+)\s*,\s*(\d+)\s*\)/.exec(onclick);
+      if (m) {
+        fnName = m[1];
+        bookId = m[2];
+        break;
+      }
+    }
+    if (!fnName || !bookId) {
+      return null;
+    }
+    // Find the function's AJAX url template in the inline scripts.
+    var prefix = null;
+    var middle = null;
+    var scripts = doc.querySelectorAll("script");
+    var fnRe = new RegExp("function\\s+" + fnName + "\\s*\\(");
+    var urlRe = /url\s*:\s*["']([^"']*)["']\s*\+\s*[A-Za-z_$][\w$]*\s*\+\s*["']([^"']*)["']\s*\+\s*[A-Za-z_$][\w$]*/;
+    for (var j = 0; j < scripts.length; j++) {
+      var src = "";
+      try {
+        src = scripts[j].textContent || "";
+      } catch (e) {
+        /* ignore */
+      }
+      if (src.indexOf("function") === -1 || !fnRe.test(src)) {
+        continue;
+      }
+      var u = urlRe.exec(src);
+      if (u) {
+        prefix = u[1];
+        middle = u[2];
+        break;
+      }
+    }
+    if (prefix === null || middle === null) {
+      return null;
+    }
+    var origin = "";
+    try {
+      origin = new URL(docUrl).origin;
+    } catch (e) {
+      origin = "";
+    }
+    if (!origin) {
+      return null;
+    }
+    // Total pages are computed by the caller: ceil(totalChapters / chapters
+    // on the first page). 0 chapters stated = unknown total.
+    return {
+      urlFor: function (n) {
+        return origin + prefix + bookId + middle + String(n);
+      },
+      totalChapters: parseTotalChapters(doc),
+    };
+  }
+
   // Walk EVERY page of a table of contents starting from `firstDoc` (already
   // fetched) at `firstUrl`, collecting + deduping chapter links across all
   // pages, in page order. Numbered pagination (when present) is fetched in
@@ -676,6 +802,265 @@
     return nextStep();
   }
 
+  // Walk a JS-paginated TOC (see findJsPagination): page 1 is already in
+  // `firstDoc`; pages 2..N come from the site's AJAX list endpoint, each
+  // answering {"data": "<html>…"} (or plain HTML). When the total chapter
+  // count is known, totalPages = ceil(total / chapters-on-page-1) and pages
+  // are fetched in parallel batches of TOC_FETCH_BATCH; otherwise pages are
+  // fetched one by one until a page adds no new chapters or comes back
+  // short (fewer than a full page), capped at MAX_TOC_PAGES.
+  // Posts yx.scanProgress {page, totalPages, chapters} after each batch/page
+  // so the dialog can show real progress ("Đang quét trang 12/62…") instead
+  // of a stuck spinner. Returns a Promise of the merged list.
+  function paginateJsToc(firstDoc, firstUrl, selectors, jsPag, requestId) {
+    var seen = {};
+    var all = [];
+    function addChapters(chapters) {
+      var added = 0;
+      chapters.forEach(function (c) {
+        if (!seen[c.url]) {
+          seen[c.url] = true;
+          all.push(c);
+          added++;
+        }
+      });
+      return added;
+    }
+    function progress(page, totalPages) {
+      post({
+        type: "yx.scanProgress",
+        requestId: requestId,
+        page: page,
+        totalPages: totalPages,
+        chapters: all.length,
+      });
+    }
+    var firstChapters = collectChaptersFromDoc(firstDoc, selectors, firstUrl);
+    addChapters(firstChapters);
+    var perPage = firstChapters.length;
+    var totalPages = 0;
+    if (jsPag.totalChapters > 0 && perPage > 0) {
+      totalPages = Math.ceil(jsPag.totalChapters / perPage);
+    }
+    progress(1, totalPages);
+
+    if (totalPages > 1) {
+      var pages = [];
+      for (var p = 2; p <= totalPages && pages.length < MAX_TOC_PAGES - 1; p++) {
+        pages.push(p);
+      }
+      var chain = Promise.resolve(true);
+      for (var b = 0; b < pages.length; b += TOC_FETCH_BATCH) {
+        (function (batch) {
+          chain = chain.then(function (keepGoing) {
+            if (!keepGoing) {
+              return false;
+            }
+            return Promise.all(batch.map(function (page) {
+              return fetchListPage(jsPag.urlFor(page))
+                .then(function (doc) {
+                  return { page: page, doc: doc };
+                })
+                .catch(function () {
+                  return { page: page, doc: null };
+                });
+            })).then(function (results) {
+              var ok = true;
+              var lastPage = 0;
+              results.sort(function (a, b) {
+                return a.page - b.page;
+              });
+              for (var i = 0; i < results.length; i++) {
+                if (!results[i].doc) {
+                  ok = false;
+                  break;
+                }
+                lastPage = results[i].page;
+                addChapters(collectChaptersFromDoc(results[i].doc, selectors, jsPag.urlFor(results[i].page)));
+              }
+              if (lastPage > 0) {
+                progress(lastPage, totalPages);
+              }
+              return ok;
+            });
+          });
+        })(pages.slice(b, b + TOC_FETCH_BATCH));
+      }
+      return chain.then(function () {
+        return all;
+      });
+    }
+
+    // Total unknown: fetch pages one by one until one comes back short or
+    // empty (the last page), or adds no new chapters.
+    if (totalPages === 1 || perPage === 0) {
+      return Promise.resolve(all);
+    }
+    var currentPage = 1;
+    function nextPageStep() {
+      if (currentPage >= MAX_TOC_PAGES) {
+        return Promise.resolve(all);
+      }
+      var next = currentPage + 1;
+      return fetchListPage(jsPag.urlFor(next)).then(function (doc) {
+        var found = collectChaptersFromDoc(doc, selectors, jsPag.urlFor(next));
+        var added = addChapters(found);
+        currentPage = next;
+        progress(currentPage, 0);
+        if (added === 0 || found.length < perPage) {
+          return all;
+        }
+        return nextPageStep();
+      }).catch(function () {
+        return all;
+      });
+    }
+    return nextPageStep();
+  }
+
+  // Novel page URL derived from a chapter page: chapter URLs carry the novel
+  // slug as the path segment before /chuong-N-code
+  // (…/vo-than-chua-te/chuong-201-lkizrYzBDDMw -> …/vo-than-chua-te).
+  // Only used when the current page IS a chapter page (its URL contains
+  // /chuong-N); a TOC page's own chapter links must not trigger this.
+  function findNovelPageUrl() {
+    if (!/\/chuong-\d+/.test(location.href)) {
+      return null;
+    }
+    var links = document.querySelectorAll("a[href]");
+    for (var i = 0; i < links.length; i++) {
+      var href = links[i].getAttribute("href") || "";
+      var m = /\/([^\/]+)\/chuong-\d+/.exec(href);
+      if (m) {
+        try {
+          return new URL("/" + m[1], location.href).href;
+        } catch (e) {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Is this element (probably) visible? Used to avoid clicking a hidden
+  // chapter-list button. getComputedStyle may not exist in some contexts —
+  // then assume visible.
+  function isVisible(el) {
+    try {
+      if (typeof window.getComputedStyle === "function") {
+        var cs = window.getComputedStyle(el);
+        if (cs && (cs.display === "none" || cs.visibility === "hidden")) {
+          return false;
+        }
+      }
+    } catch (e) {
+      /* ignore — assume visible */
+    }
+    return true;
+  }
+
+  // Stepping stone for chapter pages whose site hides the TOC behind a
+  // button instead of a link (MeTruyenChu: <a class="btn-dschuong"> opens
+  // the "Danh sách chương" modal with the 100 links of the block holding
+  // the current chapter). Clicks the button, waits for the modal's list to
+  // load, collects its chapter links, then closes the modal again so the
+  // page is left as found. Returns a Promise of the collected chapters
+  // (possibly []) — never throws. Only 100 chapters (one block), NOT the
+  // whole novel; the endpoint path above is what gets all of them.
+  function collectFromChapterModal() {
+    return new Promise(function (resolve) {
+      var btn = null;
+      var candidates = document.querySelectorAll(
+        ".btn-dschuong, [class*='dschuong'], [class*='chapter-list-btn'], [class*='btn-toc']",
+      );
+      for (var i = 0; i < candidates.length; i++) {
+        if (isVisible(candidates[i])) {
+          btn = candidates[i];
+          break;
+        }
+      }
+      if (!btn) {
+        // Generic hamburger: an element whose text is ☰/≡, or a bars icon.
+        var all = document.querySelectorAll("a, button, [role='button']");
+        for (var j = 0; j < all.length; j++) {
+          var t = textOf(all[j]);
+          if (t === "☰" || t === "≡") {
+            if (isVisible(all[j])) {
+              btn = all[j];
+              break;
+            }
+          }
+        }
+      }
+      if (!btn) {
+        resolve([]);
+        return;
+      }
+      var modal = null;
+      function findModal() {
+        var byId = null;
+        try {
+          byId = document.querySelector("#browse-chapter");
+        } catch (e) {
+          byId = null;
+        }
+        if (byId) {
+          return byId;
+        }
+        // Fallback: smallest element whose text contains the modal title and
+        // which holds chapter links.
+        var els = document.querySelectorAll("div, section, aside");
+        for (var k = 0; k < els.length; k++) {
+          try {
+            if ((els[k].textContent || "").indexOf("Danh sách chương") !== -1 &&
+              els[k].querySelectorAll("a[href]").length > 0) {
+              return els[k];
+            }
+          } catch (e) {
+            /* ignore */
+          }
+        }
+        return null;
+      }
+      function closeModal() {
+        try {
+          if (!modal) {
+            return;
+          }
+          var closer = modal.querySelector(".b-close, [title='Đóng'], [title='Close']");
+          if (closer && typeof closer.click === "function") {
+            closer.click();
+          }
+        } catch (e) {
+          /* best effort only — a modal left open is not a scan failure */
+        }
+      }
+      try {
+        btn.click();
+      } catch (e) {
+        resolve([]);
+        return;
+      }
+      var waited = 0;
+      var timer = setInterval(function () {
+        waited += 150;
+        modal = findModal();
+        var chapters = [];
+        if (modal) {
+          chapters = collectLinksFrom(modal, GENERIC_LIST_SELECTORS);
+          if (chapters.length === 0) {
+            chapters = collectLinksHeuristic(modal);
+          }
+        }
+        if (chapters.length > 0 || waited >= 3000) {
+          clearInterval(timer);
+          closeModal();
+          resolve(chapters);
+        }
+      }, 150);
+    });
+  }
+
   function handleScan(requestId) {
     try {
       var rule = siteRule();
@@ -698,6 +1083,43 @@
         });
       }
 
+      // Last resort for chapter pages: open the site's chapter-list modal
+      // (100 links of the block holding the current chapter), else the links
+      // on this page. Never reports zero while the page has links.
+      function modalFallback() {
+        if (/\/chuong-\d+/.test(location.href)) {
+          collectFromChapterModal().then(function (modalChapters) {
+            if (modalChapters.length > 0) {
+              reply(modalChapters, pageTitle(), location.href, "modal");
+            } else {
+              reply(onPageChapters, pageTitle(), location.href, "page");
+            }
+          });
+        } else {
+          reply(onPageChapters, pageTitle(), location.href, "page");
+        }
+      }
+
+      // Walk one TOC document to its end: JS/AJAX pagination first (its
+      // numbered links may be javascript: with no fetchable URL at all),
+      // then URL pagination. An empty result falls back to the modal /
+      // on-page links rather than reporting zero.
+      function scanTocDoc(tocDoc, url, title) {
+        var jsPag = findJsPagination(tocDoc, url);
+        var walker = jsPag
+          ? paginateJsToc(tocDoc, url, selectors, jsPag, requestId)
+          : paginateToc(tocDoc, url, selectors);
+        walker.then(function (chapters) {
+          if (chapters.length === 0) {
+            modalFallback();
+          } else {
+            reply(chapters, title, url, "toc");
+          }
+        }).catch(function (e) {
+          fail(requestId, "scan_failed", String(e && e.message || e));
+        });
+      }
+
       // The table of contents is authoritative: a chapter page only carries
       // a partial list (MeTruyenChu chapter pages show a handful of chapter
       // links — 8 for a 4000+ chapter novel, 2026-12-10), so whenever a TOC
@@ -708,15 +1130,7 @@
           .then(function (tocDoc) {
             var titleEl = tocDoc.querySelector("h1");
             var tocTitle = titleEl ? textOf(titleEl) : pageTitle();
-            return paginateToc(tocDoc, tocUrl, selectors).then(function (chapters) {
-              if (chapters.length === 0 && onPageChapters.length > 0) {
-                // The TOC page gave nothing usable (e.g. a JS-loaded list):
-                // fall back to what this page has rather than reporting zero.
-                reply(onPageChapters, pageTitle(), location.href, "page");
-              } else {
-                reply(chapters, tocTitle, tocUrl, "toc");
-              }
-            });
+            scanTocDoc(tocDoc, tocUrl, tocTitle);
           })
           .catch(function (e) {
             fail(requestId, "toc_fetch_failed", String(e && e.message || e));
@@ -724,10 +1138,36 @@
         return;
       }
 
-      // No (other) TOC link: this page IS the list (novel main page or a
-      // TOC page). Still paginate — the list may span several pages.
+      // No text "mục lục" link. On a chapter page, the novel page itself
+      // IS the table of contents: derive its URL from a chapter link and
+      // fetch it — its JS pagination is what reaches all 6,104 chapters.
+      // (A chapter page's own TOC button is only a hamburger with no link
+      // text, so findTocLink can never see it.)
+      var novelUrl = findNovelPageUrl();
+      if (novelUrl && novelUrl !== location.href) {
+        fetchDocument(novelUrl)
+          .then(function (tocDoc) {
+            var titleEl = tocDoc.querySelector("h1");
+            var tocTitle = titleEl ? textOf(titleEl) : pageTitle();
+            scanTocDoc(tocDoc, novelUrl, tocTitle);
+          })
+          .catch(function () {
+            // Novel page unreachable (the derivation is a guess): modal
+            // (100) or on-page links instead of an error.
+            modalFallback();
+          });
+        return;
+      }
+
+      // No (other) TOC link and not a chapter page: this page IS the list
+      // (novel main page or a TOC page). Still paginate — the list may span
+      // several pages, by URL or by JS/AJAX.
       if (onPageChapters.length > 0) {
-        paginateToc(document, location.href, selectors).then(function (chapters) {
+        var jsPag = findJsPagination(document, location.href);
+        var walker = jsPag
+          ? paginateJsToc(document, location.href, selectors, jsPag, requestId)
+          : paginateToc(document, location.href, selectors);
+        walker.then(function (chapters) {
           reply(chapters, pageTitle(), location.href, "page");
         }).catch(function (e) {
           fail(requestId, "scan_failed", String(e && e.message || e));
@@ -735,7 +1175,9 @@
         return;
       }
 
-      reply([], pageTitle(), location.href, "page");
+      // Nothing on this page at all: a chapter page may still have its
+      // modal; otherwise report empty honestly.
+      modalFallback();
     } catch (e) {
       fail(requestId, "scan_failed", String(e && e.message || e));
     }

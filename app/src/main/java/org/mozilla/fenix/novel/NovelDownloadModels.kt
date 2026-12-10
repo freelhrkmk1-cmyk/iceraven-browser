@@ -32,8 +32,10 @@ sealed interface NovelDownloadState {
     /** The YX Bridge extension is being installed. */
     data object Installing : NovelDownloadState
 
-    /** Waiting for the content script to return the chapter list. */
-    data object Scanning : NovelDownloadState
+    /** Waiting for the content script to return the chapter list.
+     * [page]/[totalPages] are 0 until a long JS-paginated scan reports real
+     * progress ("Đang quét trang 12/62…"); a plain scan stays at 0/0. */
+    data class Scanning(val page: Int = 0, val totalPages: Int = 0) : NovelDownloadState
 
     /** Scan finished: the dialog can offer All / Range / Current. */
     data class ScanReady(

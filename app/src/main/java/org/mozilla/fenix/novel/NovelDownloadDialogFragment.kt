@@ -118,8 +118,23 @@ class NovelDownloadDialogFragment : DialogFragment() {
                 setInputsEnabled(false)
             }
             is NovelDownloadState.Scanning -> {
-                binding.novelStatusText.setText(R.string.novel_download_status_scanning)
+                if (state.page > 0 && state.totalPages > 0) {
+                    binding.novelStatusText.text =
+                        getString(R.string.novel_download_status_scanning_page, state.page, state.totalPages)
+                } else if (state.page > 0) {
+                    binding.novelStatusText.text =
+                        getString(R.string.novel_download_status_scanning_page_unknown, state.page)
+                } else {
+                    binding.novelStatusText.setText(R.string.novel_download_status_scanning)
+                }
                 setInputsEnabled(false)
+                if (state.totalPages > 0) {
+                    setProgressVisible(true)
+                    binding.downloadProgressBar.isIndeterminate = false
+                    binding.downloadProgressBar.max = state.totalPages
+                    binding.downloadProgressBar.progress = state.page
+                    binding.downloadProgressText.visibility = View.GONE
+                }
             }
             is NovelDownloadState.ScanReady -> {
                 lastScan = state

@@ -103,6 +103,16 @@ class NovelDownloadController(
                 return
             }
             when (type) {
+                "yx.scanProgress" -> {
+                    // Progress of a long JS-paginated scan (not a reply):
+                    // the same requestId as the pending yx.scan. Only
+                    // meaningful while the scan is still running.
+                    val page = payload.optInt("page", 0)
+                    val total = payload.optInt("totalPages", 0)
+                    if (page > 0) {
+                        _state.value = NovelDownloadState.Scanning(page, total)
+                    }
+                }
                 "yx.scanResult" -> {
                     // Defense in depth: novel scans run in the top frame only
                     // (the content script gates them), so a scanResult from a
@@ -216,7 +226,7 @@ class NovelDownloadController(
             }
             bridge.registerRoutedHandler(session, ROUTED_TYPES, routerListener)
 
-            _state.value = NovelDownloadState.Scanning
+            _state.value = NovelDownloadState.Scanning()
             var result = request(session, JSONObject().put("type", "yx.scan"), SCAN_TIMEOUT_MS)
             var reloadFailed = false
             if (result is BridgeResult.Failure &&
@@ -599,6 +609,7 @@ class NovelDownloadController(
         /** Bridge message types this controller listens for (via the shared router). */
         val ROUTED_TYPES: Set<String> = setOf(
             "yx.scanResult",
+            "yx.scanProgress",
             "yx.chapterChunk",
             "yx.chapterEnd",
             "yx.error",

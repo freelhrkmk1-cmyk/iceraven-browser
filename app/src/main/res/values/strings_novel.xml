@@ -15,6 +15,8 @@
     <string name="novel_download_status_idle">Đang chuẩn bị…</string>
     <string name="novel_download_status_installing">Đang bật cầu nối trình duyệt…</string>
     <string name="novel_download_status_scanning">Đang quét danh sách chương…</string>
+    <string name="novel_download_status_scanning_page">Đang quét trang %1$d/%2$d…</string>
+    <string name="novel_download_status_scanning_page_unknown">Đang quét trang %1$d…</string>
     <string name="novel_download_status_scan_ready">Tìm thấy %1$d chương</string>
     <string name="novel_download_status_scan_empty">Không tìm thấy danh sách chương ở trang này. Hãy mở trang mục lục rồi thử lại.</string>
     <string name="novel_download_status_fetching">Đang tải chương %1$d/%2$d…</string>

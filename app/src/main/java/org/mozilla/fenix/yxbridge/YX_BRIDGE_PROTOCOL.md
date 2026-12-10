@@ -112,7 +112,8 @@ That asymmetry shapes the whole protocol:
 | `yx.charTapEnabled` | `requestId` | Reply to `yx.charTapEnable`. |
 | `yx.charTapDisabled` | `requestId` | Reply to `yx.charTapDisable`. |
 | `yx.pong` | `requestId` | Reply to `yx.ping`. |
-| `yx.scanResult` | `requestId`, `title`, `url`, `source` (`"page"` \| `"toc"`), `top`, `chapters: [{title, url}]` | Chapter list found. `chapters` may be empty (page is not a novel TOC / chapter page). `top` is true only when the answering frame is the top frame — the native side ignores non-top results. |
+| `yx.scanResult` | `requestId`, `title`, `url`, `source` (`"page"` \| `"toc"` \| `"modal"`), `top`, `chapters: [{title, url}]` | Chapter list found. `chapters` may be empty (page is not a novel TOC / chapter page). `top` is true only when the answering frame is the top frame — the native side ignores non-top results. `source` is `"toc"` when the list came from the table-of-contents page (followed or derived), `"modal"` when it came from the site's chapter-list modal on a chapter page (one block only, ~100 chapters), `"page"` otherwise. |
+| `yx.scanProgress` | `requestId`, `page`, `totalPages`, `chapters` | **Progress event, not a reply**: a long JS-paginated scan is on TOC page `page` of `totalPages` (0 = total unknown) with `chapters` collected so far. The native side shows it in the dialog ("Đang quét trang 12/62…"); the final `yx.scanResult` still ends the request. |
 | `yx.chapterChunk` | `requestId`, `index`, `total`, `text` | One chunk of a chapter's text (UTF-8 string, ≤ ~48 KB). |
 | `yx.chapterEnd` | `requestId`, `title`, `length` | Last message of a chapter: all `total` chunks have been sent. |
 | `yx.mediaResult` | `requestId`, `pageUrl`, `pageTitle`, `top`, `frameUrl`, `items: [{kind, url, title, mimeType, isBlob, durationSeconds}]` | Media found in ONE frame. `kind` is `video` \| `audio` \| `file` \| `manifest` (`manifest` = `.m3u8` / `.mpd`). `isBlob` means the URL is a `blob:` URL that cannot be downloaded directly — on a hard host (YouTube / TikTok / Facebook / Instagram) the native side uses yt-dlp against the page URL instead; on any other host the native side drops the item, so the scan reports no media rather than a dead link. `mimeType` is a guess from the file extension (may be null). At most 100 items, titles truncated to 120 chars, so the message stays small. The native side gathers replies from all frames for ~1.5 s and merges them (dedup by kind+URL, top frame's page URL/title win). |
@@ -146,16 +147,58 @@ That asymmetry shapes the whole protocol:
   the list (novel main page or a TOC page) and is paginated the same way.
   If the TOC page yields nothing usable (e.g. a JS-loaded list), the scan
   falls back to the current page's links rather than reporting zero.
-- TOC pagination: numbered pagination (when present) is fetched in parallel
-  batches of 6 (URL template built from a real page link: `?page=N`,
-  `/trang-N`, `/page/N`, trailing `/N`); otherwise "next page" links
-  (`rel=next`, "Trang sau", "下一页", "»") are followed one by one. Chapter
-  links are deduped by URL, kept in page order, capped at 120 TOC pages.
-  Relative links on fetched TOC pages resolve against that page's own URL,
-  not the chapter page's. The native scan timeout is 60 s so a thousand-
-  chapter novel has room to finish; the dialog shows "Đang quét…" meanwhile.
+- TOC pagination, in order tried:
+  1. **JS/AJAX pagination** (MeTruyenChu, verified live 2026-12-10): the
+     numbered page links are all `href="javascript:void(0)"` with
+     `onclick="page(BOOKID, N)"`, and the site's inline `page(t, e)`
+     function loads `/get/listchap/{bookId}?page={n}`, answering
+     `{"data": "<html>…100 chapter links…"}`. The content script detects
+     this shape (onclick + the AJAX url template in an inline script) and
+     fetches every page through that endpoint — page 1 from the novel-page
+     HTML, pages 2..N in parallel batches of 6. Total pages come from the
+     stated chapter count ("Số chương : 6104") divided by the chapters on
+     page 1; when the count is not stated, pages are fetched one by one
+     until one comes back short/empty. Progress is reported as
+     `yx.scanProgress` after each batch/page. SITE-DEPENDENT: this detector
+     keys on one site's JS shape; if the site changes it, detection returns
+     null and the scan falls through to (2)/(3) — never a crash, never a
+     fake total.
+  2. **URL pagination**: numbered pagination (when present) is fetched in
+     parallel batches of 6 (URL template built from a real page link:
+     `?page=N`, `/trang-N`, `/page/N`, trailing `/N`); otherwise "next page"
+     links (`rel=next`, "Trang sau", "下一页", "»") are followed one by one.
+  3. **Chapter-list modal** (stepping stone, chapter pages only): when the
+     site hides the TOC behind a button instead of a link (MeTruyenChu:
+     `<a class="btn-dschuong">` opens the "Danh sách chương" modal), the
+     content script clicks it, waits for the modal's list to load, collects
+     its ~100 links (the block holding the current chapter), and closes the
+     modal again. Still not the whole novel — the endpoint path (1) is what
+     gets all of it.
+  Chapter links are deduped by URL, kept in page order, capped at 120 TOC
+  pages. Relative links on fetched TOC pages resolve against that page's own
+  URL, not the chapter page's. The native scan timeout is 60 s so a
+  thousand-chapter novel has room to finish; the dialog shows real progress
+  ("Đang quét trang 12/62…") during a JS-paginated scan.
   Known limit: a TOC that loads only via JS ("load more" button, no
   pagination links) still exposes only its first chunk.
+- **Why no click-crawl:** the obvious alternative for JS pagination —
+  clicking the page numbers in the live tab, 62 times, waiting for the list
+  to change after each click — was evaluated and NOT built. It needs native
+  support that does not exist (navigate the user's tab to the novel page or
+  open a background tab to crawl, then restore/close it), takes ~1 minute
+  (past the 60 s scan timeout, so it would also need background-job
+  plumbing), and visibly hijacks the page the user is reading. The AJAX
+  endpoint above reaches the same 6,104 chapters with a pure content-script
+  change, in seconds, without touching the user's tab — verified live
+  against the real site. If a site ever offers neither an endpoint nor URL
+  pagination, the click-crawl would have to be revisited (with the native
+  tab support it needs).
+- **Chapter page → novel page:** when the user opens the dialog on a
+  chapter page and the page has no "mục lục" text link (MeTruyenChu's TOC
+  button is an icon-only hamburger), the content script derives the novel
+  URL from a chapter link (`…/slug/chuong-N-code` → `…/slug`) and fetches
+  that page as the TOC. If the derivation is wrong (404), the scan falls
+  back to the modal / on-page links instead of erroring.
 - Chapter text extraction: per-site `content` selector, else the longest
   text-dense element among generic candidates (`#content`, `.content`, `article`,
   …). `<br>` becomes a newline, block elements become paragraphs. Scripts, ads

@@ -64,7 +64,7 @@ jobs:
           # commits on 2026-12-10, blocking install-over updates. Bump this
           # number on every YX release build; it must stay > the last shipped
           # code (2016201146 as of the 2026-12-10 bridge fix).
-          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=YX-1.0 -PyxVersionCode=2016201400 -PdisableOptimization --stacktrace --no-daemon -x lintVitalForkRelease --max-workers=1
+          /usr/bin/time -v ./gradlew app:assembleForkRelease -PversionName=YX-1.0 -PyxVersionCode=2016201500 -PdisableOptimization --stacktrace --no-daemon -x lintVitalForkRelease --max-workers=1
 
       - name: List APKs
         run: |
