@@ -106,6 +106,19 @@
 
   var port = null;
 
+  /* Enlarge the ResourceTiming buffer so a long video's manifest entry
+   * survives longer (hoathinh3d.si, 2026-12-10: the ~150-entry default
+   * buffer is evicted by segment fetches during a 25-minute video).
+   * Best-effort only; a page that lacks the API must never break the
+   * bridge. Installed at load so it applies before the player fetches. */
+  try {
+    if (performance && typeof performance.setResourceTimingBufferSize === "function") {
+      performance.setResourceTimingBufferSize(1000);
+    }
+  } catch (e) {
+    /* ignore */
+  }
+
   /* ------------------------------------------------------------------ */
   /* Frame fan-out                                                       */
   /*                                                                     */
@@ -1218,6 +1231,11 @@
   /*    no direct link exists instead of failing with "Unsupported URL". */
   /*  - `.m3u8` / `.mpd` manifests must also go through yt-dlp (the     */
   /*    segmented downloader only handles plain media files).            */
+  /*  - A manifest URL may carry a trailing path after the extension,    */
+  /*    e.g. ".../playlist.m3u8/stream" (yanhh3d.you, 2026-12-10: the   */
+  /*    bare .m3u8 returns the HTML player page; only ...m3u8/stream is */
+  /*    a real manifest). The scan keeps that suffix — never truncate a  */
+  /*    manifest URL at ".m3u8" / ".mpd".                                */
   /*  - The list is capped (MAX_MEDIA_ITEMS) and titles truncated so a   */
   /*    single yx.mediaResult message stays small.                       */
   /* ------------------------------------------------------------------ */
@@ -1225,7 +1243,10 @@
   var MAX_MEDIA_ITEMS = 100;
   var MAX_MEDIA_TITLE = 120;
   var MEDIA_EXTENSIONS = /\.(mp4|m4v|webm|mkv|mov|avi|flv|mp3|m4a|flac|wav|ogg|opus|aac)([?#]|$)/i;
-  var MANIFEST_EXTENSIONS = /\.(m3u8|mpd)([?#]|$)/i;
+  // NOTE the trailing [/]: some CDNs serve the master playlist at
+  // ".../playlist.m3u8/stream" (yanhh3d.you, 2026-12-10), so the
+  // extension may be followed by a path segment, not just ?/# / end.
+  var MANIFEST_EXTENSIONS = /\.(m3u8|mpd)([?#\/]|$)/i;
 
   function mediaMimeType(url) {
     var m = /\.([a-z0-9]+)([?#]|$)/i.exec(url || "");
@@ -1253,6 +1274,45 @@
   // attribute, JSON blob). Deliberately NOT global, so exec() is stateless.
   var MANIFEST_URL_PATTERN = /https?:\/\/[^\s"'\\<>]+\.(?:m3u8|mpd)(?:[?#][^\s"'\\<>]*)?/i;
 
+  // Some CDNs serve the master playlist at ".../playlist.m3u8/stream"
+  // (yanhh3d.you, 2026-12-10: the bare .m3u8 returns the HTML player
+  // page; only ...m3u8/stream is a real HLS manifest). MANIFEST_URL_PATTERN
+  // stops at ".m3u8", so extend a match with the trailing "/..." path
+  // segment from the same source string (up to whitespace, quote, or
+  // angle bracket — a following ?query / #fragment rides along).
+  function extendManifestUrl(source, match) {
+    var end = match.index + match[0].length;
+    if (source.charAt(end) !== "/") {
+      return match[0];
+    }
+    var tail = /^\/[^\s"'\\<>]*/.exec(source.slice(end));
+    return tail ? match[0] + tail[0] : match[0];
+  }
+
+  // A manifest URL found in an arbitrary string (attribute value, script
+  // text, performance entry name). Prefers a clean whole-string URL,
+  // falls back to the first manifest-URL pattern match (with its trailing
+  // path kept, see extendManifestUrl). Returns null when nothing fits.
+  function manifestUrlFromString(value) {
+    if (!value) {
+      return null;
+    }
+    // Whole-string URL only when the string IS one URL token (no spaces,
+    // quotes, braces — a script block or JSON blob is not a URL, and the
+    // lenient URL parser would otherwise "resolve" it into garbage).
+    if (/^[^\s"'\\<>{}]+$/.test(value) && MANIFEST_EXTENSIONS.test(value)) {
+      var abs = absoluteUrl(value);
+      if (abs) {
+        return abs;
+      }
+    }
+    var m = MANIFEST_URL_PATTERN.exec(value);
+    if (m) {
+      return extendManifestUrl(value, m);
+    }
+    return null;
+  }
+
   /* Recover the real stream URL for a <video> whose currentSrc is a blob:
    * URL (HLS/DASH via hls.js / JW Player / Video.js). A blob: URL cannot
    * leave the page, and yt-dlp cannot extract most hosts' pages either —
@@ -1270,14 +1330,62 @@
    * The first script match wins: a wrong manifest is still strictly better
    * than a blob: URL (which can never download), and the picker shows the
    * video title so a mismatch is visible before downloading. */
+  // Early manifest capture (hoathinh3d.si, 2026-12-10): the ResourceTiming
+  // buffer is capped and a long video's segment fetches evict the manifest
+  // entry long before the user opens the download dialog. Record the FIRST
+  // manifest URL this frame ever fetches, the moment it appears, so the
+  // scan can still report it after eviction. Installed at load;
+  // buffered:true also catches entries fetched before injection (if still
+  // in the buffer). Best-effort only — a frame without PerformanceObserver
+  // simply has no capture. The first manifest fetched is the master
+  // playlist the player started with, so it is the right one to keep.
+  var capturedManifestUrl = null;
+  function installManifestCapture() {
+    try {
+      if (typeof PerformanceObserver !== "function" || !performance || typeof performance.getEntriesByType !== "function") {
+        return;
+      }
+      var observer = new PerformanceObserver(function (list) {
+        try {
+          var entries = (list && list.getEntries && list.getEntries()) || [];
+          for (var i = 0; i < entries.length; i++) {
+            if (capturedManifestUrl) {
+              return;
+            }
+            var name = entries[i] && entries[i].name;
+            if (!name) {
+              continue;
+            }
+            var found = manifestUrlFromString(name);
+            if (found) {
+              capturedManifestUrl = found;
+            }
+          }
+        } catch (e) {
+          /* ignore */
+        }
+      });
+      observer.observe({ type: "resource", buffered: true });
+    } catch (e) {
+      /* PerformanceObserver unavailable — ignore */
+    }
+  }
+  installManifestCapture();
+
   function findManifestUrlInPerformance() {
+    // A manifest captured when it was fetched beats a timeline that may
+    // already have evicted it (see installManifestCapture).
+    if (capturedManifestUrl) {
+      return capturedManifestUrl;
+    }
     // Entries are chronological, so the FIRST manifest entry is the master
     // playlist the player started with. Caveat: the timeline buffer is
-    // capped (~150 entries) and old entries are evicted — on a long video
-    // the manifest may already be gone by the time the user opens the
-    // dialog. Best-effort only; callers fall back to the DOM / script
-    // search. Each frame has its own timeline, and yx.scanMedia runs in
-    // every frame, so the player iframe's own entries are checked too.
+    // capped (~150 entries by default, raised to 1000 at load) and old
+    // entries are evicted — on a long video the manifest may already be
+    // gone by the time the user opens the dialog. Best-effort only;
+    // callers fall back to the DOM / script search. Each frame has its
+    // own timeline, and yx.scanMedia runs in every frame, so the player
+    // iframe's own entries are checked too.
     try {
       if (!performance || typeof performance.getEntriesByType !== "function") {
         return null;
@@ -1288,12 +1396,9 @@
         if (!name) {
           continue;
         }
-        if (MANIFEST_EXTENSIONS.test(name)) {
-          return name;
-        }
-        var m = MANIFEST_URL_PATTERN.exec(name);
-        if (m) {
-          return m[0];
+        var found = manifestUrlFromString(name);
+        if (found) {
+          return found;
         }
       }
     } catch (e) {
@@ -1310,18 +1415,9 @@
         if (attrs) {
           for (var i = 0; i < attrs.length; i++) {
             var value = (attrs[i] && attrs[i].value) || "";
-            if (!value) {
-              continue;
-            }
-            if (MANIFEST_EXTENSIONS.test(value)) {
-              var abs = absoluteUrl(value);
-              if (abs) {
-                return abs;
-              }
-            }
-            var m = MANIFEST_URL_PATTERN.exec(value);
-            if (m) {
-              return m[0];
+            var found = manifestUrlFromString(value);
+            if (found) {
+              return found;
             }
           }
         }
@@ -1341,12 +1437,34 @@
       var scripts = document.querySelectorAll("script");
       for (var s = 0; s < scripts.length; s++) {
         var text = scripts[s].textContent || "";
+        var found = manifestUrlFromString(text);
+        if (found) {
+          return found;
+        }
+      }
+    } catch (e) {
+      /* ignore */
+    }
+    return null;
+  }
+
+  // Direct media file URL in an inline <script> (yanhh3d.you LINK2 "HD",
+  // 2026-12-10: the JWPlayer page sets sources:[{file: "<signed fbcdn
+  // mp4>"}]). Fallback only, used when no manifest was recovered for a
+  // blob: video — a wrong file is still better than a blob: URL that can
+  // never download, and the picker shows the video title so a mismatch is
+  // visible before downloading.
+  function findMediaUrlInScripts() {
+    try {
+      var scripts = document.querySelectorAll("script");
+      for (var s = 0; s < scripts.length; s++) {
+        var text = scripts[s].textContent || "";
         if (!text) {
           continue;
         }
-        var found = MANIFEST_URL_PATTERN.exec(text);
-        if (found) {
-          return found[0];
+        var m = /https?:\/\/[^\s"'\\<>]+\.(?:mp4|m4v|webm|mkv|mov|mp3|m4a)(?:[?#][^\s"'\\<>]*)?/i.exec(text);
+        if (m) {
+          return m[0];
         }
       }
     } catch (e) {
@@ -1422,7 +1540,14 @@
             if (real) {
               add("manifest", real, title, duration);
             } else {
-              add(kind, src, title, duration);
+              // No manifest anywhere: a direct media file named in an
+              // inline script (signed mp4) is still downloadable.
+              var media = findMediaUrlInScripts();
+              if (media) {
+                add("file", media, title, duration);
+              } else {
+                add(kind, src, title, duration);
+              }
             }
           } else {
             add(kind, src, title, duration);
@@ -1432,6 +1557,45 @@
           add(kind, source.getAttribute("src") || "", title, duration);
         });
       });
+
+      // Stream URLs in data-* attributes, document-wide (yanhh3d.you,
+      // 2026-12-10: the server buttons carry data-src="...m3u8" and the
+      // player div carries data-stream="...m3u8/stream"; the top frame
+      // has no <video> and no <a href> to the stream at all). This finds
+      // the manifest in the top frame even before playback starts, and in
+      // the player iframe via its #player[data-stream]. Direct media files
+      // in data-src are picked up too (signed mp4 links).
+      try {
+        document.querySelectorAll("[data-src],[data-stream],[data-url]").forEach(function (dataEl) {
+          var dataTitle = "";
+          try {
+            dataTitle = dataEl.getAttribute("title") || textOf(dataEl) || "";
+          } catch (e) {
+            dataTitle = "";
+          }
+          ["data-src", "data-stream", "data-url"].forEach(function (attr) {
+            var value = "";
+            try {
+              value = dataEl.getAttribute(attr) || "";
+            } catch (e) {
+              value = "";
+            }
+            if (!value) {
+              return;
+            }
+            var manifest = manifestUrlFromString(value);
+            if (manifest) {
+              add("manifest", manifest, dataTitle, null);
+              return;
+            }
+            if (MEDIA_EXTENSIONS.test(value)) {
+              add("file", value, dataTitle, null);
+            }
+          });
+        });
+      } catch (e) {
+        /* a page that breaks this scan must never break the bridge */
+      }
 
       // Plain links to media files and HLS/DASH manifests.
       var links = document.querySelectorAll("a[href]");

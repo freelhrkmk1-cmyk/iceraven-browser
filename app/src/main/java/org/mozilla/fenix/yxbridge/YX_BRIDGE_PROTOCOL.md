@@ -331,6 +331,27 @@ Honest limits (do not promise otherwise):
   entries are evicted, so on a long video the manifest may already be gone
   when the dialog opens. Each frame checks its own timeline (scan runs in
   every frame), so the player iframe's entries are covered.
+  - Manifest URLs keep any trailing path after the extension:
+    `.../playlist.m3u8/stream` is a REAL manifest on some CDNs
+    (yanhh3d.you, 2026-12-10 — the bare `.m3u8` there returns the HTML
+    player page, only `...m3u8/stream` works in yt-dlp). Never truncate a
+    manifest URL at `.m3u8` / `.mpd`; the same rule applies to the
+    attribute walk, the script search, and the performance-entries search.
+  - The scan also walks `data-src` / `data-stream` / `data-url` attributes
+    document-wide (yanhh3d.you: the server buttons carry
+    `data-src="...m3u8"` and the player div carries
+    `data-stream="...m3u8/stream"`; the top frame has no `<video>` and no
+    `<a href>` to the stream at all). Direct media files in `data-*` are
+    picked up too, and a direct media URL in an inline script is the
+    fallback when a blob: video has no recoverable manifest.
+  - Eviction hardening (hoathinh3d.si, 2026-12-10): the script raises the
+    ResourceTiming buffer to 1000 entries at load, AND a PerformanceObserver
+    installed at load records the first manifest URL the frame ever fetches,
+    so the scan can still report it after the timeline evicts it.
+  - Deliberately NOT done: reimplementing hoathinh3d.si's embed `data-p`
+    decode (obfuscated loader) or its player.php AES flow (one-time server
+    key, session-bound, Cloudflare-gated) — both fragile; if the manifest
+    still cannot be recovered, the honest empty-state dialog stands.
 - A `blob:` item is NOT a downloadable item on a host yt-dlp cannot extract:
   the native side drops blob items when the page is not a hard host
   (YouTube / TikTok / Facebook / Instagram), so the scan honestly reports
