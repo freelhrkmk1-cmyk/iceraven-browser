@@ -132,8 +132,18 @@ class MediaCaptureController(
         /** Completes the scan: merged items win; an error only surfaces when no frame found media. */
         fun completeMerged() {
             if (pendingScan !== this) return
-            val result = if (itemsByKey.isNotEmpty() || firstError == null) {
-                BridgeResult.ScanResult(pageUrl = pageUrl, pageTitle = pageTitle, items = itemsByKey.values.toList())
+            // A blob: URL cannot leave the page: on a host yt-dlp cannot
+            // extract (anything but YouTube / TikTok / Facebook / Instagram)
+            // it is not a downloadable item — offering it only ends in
+            // "no direct link" after the user picks it (hoathinh3d.si,
+            // 2026-12-10). Drop those here so the scan honestly reports no
+            // media (the dialog's empty state) instead of a dead item.
+            // Blob items on hard hosts stay: yt-dlp extracts the page for them.
+            val downloadable = itemsByKey.values.filter { item ->
+                !(item.isBlob && !isHardHost(pageUrl))
+            }
+            val result = if (downloadable.isNotEmpty() || firstError == null) {
+                BridgeResult.ScanResult(pageUrl = pageUrl, pageTitle = pageTitle, items = downloadable)
             } else {
                 firstError!!
             }

@@ -115,7 +115,7 @@ That asymmetry shapes the whole protocol:
 | `yx.scanResult` | `requestId`, `title`, `url`, `source` (`"page"` \| `"toc"`), `top`, `chapters: [{title, url}]` | Chapter list found. `chapters` may be empty (page is not a novel TOC / chapter page). `top` is true only when the answering frame is the top frame — the native side ignores non-top results. |
 | `yx.chapterChunk` | `requestId`, `index`, `total`, `text` | One chunk of a chapter's text (UTF-8 string, ≤ ~48 KB). |
 | `yx.chapterEnd` | `requestId`, `title`, `length` | Last message of a chapter: all `total` chunks have been sent. |
-| `yx.mediaResult` | `requestId`, `pageUrl`, `pageTitle`, `top`, `frameUrl`, `items: [{kind, url, title, mimeType, isBlob, durationSeconds}]` | Media found in ONE frame. `kind` is `video` \| `audio` \| `file` \| `manifest` (`manifest` = `.m3u8` / `.mpd`). `isBlob` means the URL is a `blob:` URL that cannot be downloaded directly — the native side must use yt-dlp against the page URL instead. `mimeType` is a guess from the file extension (may be null). At most 100 items, titles truncated to 120 chars, so the message stays small. The native side gathers replies from all frames for ~1.5 s and merges them (dedup by kind+URL, top frame's page URL/title win). |
+| `yx.mediaResult` | `requestId`, `pageUrl`, `pageTitle`, `top`, `frameUrl`, `items: [{kind, url, title, mimeType, isBlob, durationSeconds}]` | Media found in ONE frame. `kind` is `video` \| `audio` \| `file` \| `manifest` (`manifest` = `.m3u8` / `.mpd`). `isBlob` means the URL is a `blob:` URL that cannot be downloaded directly — on a hard host (YouTube / TikTok / Facebook / Instagram) the native side uses yt-dlp against the page URL instead; on any other host the native side drops the item, so the scan reports no media rather than a dead link. `mimeType` is a guess from the file extension (may be null). At most 100 items, titles truncated to 120 chars, so the message stays small. The native side gathers replies from all frames for ~1.5 s and merges them (dedup by kind+URL, top frame's page URL/title win). |
 | `yx.videoDownloadTap` | `url`, `title` | **Event, not a request**: the user tapped the floating "↓ Tải video" button on a video (see "Floating download button" below). No reply is expected — opening the download dialog IS the response. |
 | `yx.error` | `requestId`, `code`, `message` | The request failed. |
 
@@ -137,11 +137,25 @@ That asymmetry shapes the whole protocol:
 
 ## Feature: novel TXT download (`yx.scan` / `yx.fetchChapter` / `yx.extractCurrent`)
 
-- `NovelDownloadController` sends `yx.scan` first. The content script looks for
-  chapter links on the current page (per-site selectors, then a generic heuristic:
-  the DOM container holding the most chapter-like links wins). If the current page
-  has no list (e.g. the user is on a chapter page), it follows the "目录 / Mục lục"
-  link and scans that page instead.
+- `NovelDownloadController` sends `yx.scan` first. The table of contents is
+  authoritative: a chapter page only carries a partial list (MeTruyenChu
+  chapter pages show a handful of chapter links — 8 for a 4000+ chapter
+  novel, 2026-12-10), so whenever a "目录 / Mục lục" link exists, the
+  content script follows it and walks EVERY TOC page (see below) instead of
+  trusting the current page's list. With no TOC link, the current page IS
+  the list (novel main page or a TOC page) and is paginated the same way.
+  If the TOC page yields nothing usable (e.g. a JS-loaded list), the scan
+  falls back to the current page's links rather than reporting zero.
+- TOC pagination: numbered pagination (when present) is fetched in parallel
+  batches of 6 (URL template built from a real page link: `?page=N`,
+  `/trang-N`, `/page/N`, trailing `/N`); otherwise "next page" links
+  (`rel=next`, "Trang sau", "下一页", "»") are followed one by one. Chapter
+  links are deduped by URL, kept in page order, capped at 120 TOC pages.
+  Relative links on fetched TOC pages resolve against that page's own URL,
+  not the chapter page's. The native scan timeout is 60 s so a thousand-
+  chapter novel has room to finish; the dialog shows "Đang quét…" meanwhile.
+  Known limit: a TOC that loads only via JS ("load more" button, no
+  pagination links) still exposes only its first chunk.
 - Chapter text extraction: per-site `content` selector, else the longest
   text-dense element among generic candidates (`#content`, `.content`, `article`,
   …). `<br>` becomes a newline, block elements become paragraphs. Scripts, ads
@@ -165,6 +179,21 @@ That asymmetry shapes the whole protocol:
   media files go through the segmented downloader. YouTube / TikTok /
   Facebook pages always take the yt-dlp path (their `<video>` sources are
   `blob:` URLs and their streams are DASH/HLS).
+- Recovering the real stream behind a `blob:` URL (`findManifestUrlInPage`):
+  data-* attributes on the video / ancestors, then the Resource Timing
+  timeline (`performance.getEntriesByType("resource")` — the player must
+  fetch the manifest over the network to play, so it shows up there even
+  when the page never prints it in the DOM), then inline `<script>` player
+  config. Timeline caveat: the buffer is capped (~150 entries) and old
+  entries are evicted, so on a long video the manifest may already be gone
+  when the dialog opens. Each frame checks its own timeline (scan runs in
+  every frame), so the player iframe's entries are covered.
+- A `blob:` item is NOT a downloadable item on a host yt-dlp cannot extract:
+  the native side drops blob items when the page is not a hard host
+  (YouTube / TikTok / Facebook / Instagram), so the scan honestly reports
+  no media (dialog empty state) instead of offering a dead link that only
+  fails after the user picks it (hoathinh3d.si, 2026-12-10). Blob items on
+  hard hosts stay: yt-dlp extracts the page for them.
 
 ## Feature: floating download button (`yx.videoDownloadTap`)
 

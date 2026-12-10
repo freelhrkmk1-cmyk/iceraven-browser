@@ -609,7 +609,11 @@ class NovelDownloadController(
         private const val CODE_TIMEOUT = "timeout"
 
         private const val INSTALL_TIMEOUT_MS = 15_000L
-        private const val SCAN_TIMEOUT_MS = 20_000L
+        // 60 s: a paginated scan of a thousand-chapter novel walks every TOC
+        // page (parallel batches) before answering — 20 s was too tight for
+        // 4000+ chapter novels (MeTruyenChu, 2026-12-10). The dialog shows
+        // "Đang quét…" meanwhile; correctness of the total matters more.
+        private const val SCAN_TIMEOUT_MS = 60_000L
         private const val CHAPTER_TIMEOUT_MS = 60_000L
         private const val RELOAD_WAIT_MS = 12_000L
         private const val PORT_POLL_MS = 500L

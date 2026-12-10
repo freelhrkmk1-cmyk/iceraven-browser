@@ -279,9 +279,13 @@
     return (node && node.textContent ? node.textContent : "").replace(/\s+/g, " ").trim();
   }
 
-  function absoluteUrl(href) {
+  // `base` is the page the href came from: for links in a FETCHED document
+  // (TOC pages) it must be that document's URL, not this page's — a
+  // relative "?page=3" pagination link would otherwise resolve against the
+  // chapter page the user is reading. Defaults to this page.
+  function absoluteUrl(href, base) {
     try {
-      return new URL(href, location.href).href;
+      return new URL(href, base || location.href).href;
     } catch (e) {
       return null;
     }
@@ -359,7 +363,7 @@
   /* Chapter-list scanning                                               */
   /* ------------------------------------------------------------------ */
 
-  function collectLinksFrom(root, selectorList) {
+  function collectLinksFrom(root, selectorList, baseUrl) {
     var seen = {};
     var out = [];
     selectorList.forEach(function (sel) {
@@ -370,7 +374,7 @@
         return;
       }
       nodes.forEach(function (a) {
-        var url = absoluteUrl(a.getAttribute("href") || "");
+        var url = absoluteUrl(a.getAttribute("href") || "", baseUrl);
         if (!isHttpUrl(url) || seen[url]) {
           return;
         }
@@ -386,7 +390,7 @@
 
   // Score every container by how many chapter-like links it holds; the
   // biggest cluster is almost always the real chapter list.
-  function collectLinksHeuristic(root) {
+  function collectLinksHeuristic(root, baseUrl) {
     var best = [];
     var links = root.querySelectorAll("a[href]");
     var buckets = new Map();
@@ -394,7 +398,7 @@
       if (!isProbablyChapterLink(a)) {
         return;
       }
-      var url = absoluteUrl(a.getAttribute("href") || "");
+      var url = absoluteUrl(a.getAttribute("href") || "", baseUrl);
       if (!isHttpUrl(url)) {
         return;
       }
@@ -443,67 +447,295 @@
     return (document.title || "").replace(/\s*[-_|].*$/, "").trim() || document.title || location.hostname;
   }
 
+  var MAX_TOC_PAGES = 120; // safety cap on TOC pagination (~120 pages x 50 chapters).
+  var TOC_FETCH_BATCH = 6; // parallel TOC page fetches per batch (keeps a
+  // 100-page TOC inside the native scan timeout).
+
+  // Fetch a page and parse it into a document. Rejects on HTTP error.
+  function fetchDocument(url) {
+    return fetch(url, { credentials: "include" })
+      .then(function (resp) {
+        if (!resp.ok) {
+          throw new Error("HTTP " + resp.status);
+        }
+        return resp.text();
+      })
+      .then(function (html) {
+        return new DOMParser().parseFromString(html, "text/html");
+      });
+  }
+
+  // Chapter links in one document (fetched or live). `baseUrl` is the
+  // document's own URL, so relative links resolve against it.
+  function collectChaptersFromDoc(doc, selectors, baseUrl) {
+    var chapters = collectLinksFrom(doc, selectors, baseUrl);
+    if (chapters.length === 0) {
+      chapters = collectLinksHeuristic(doc, baseUrl);
+    }
+    return chapters;
+  }
+
+  // "Next page" link inside a TOC document: rel=next, or a link whose whole
+  // text is a bare next-page label. Deliberately NOT "next chapter"
+  // (下一章 / Chương tiếp): those move between chapters, not TOC pages.
+  function findNextPageUrl(doc, currentUrl) {
+    var links = doc.querySelectorAll("a[href]");
+    var nextText = /^(下一页|下一頁|trang sau|trang tiếp|next page|next|»|›)$/i;
+    for (var i = 0; i < links.length; i++) {
+      var rel = "";
+      try {
+        rel = (links[i].getAttribute("rel") || "").toLowerCase();
+      } catch (e) {
+        /* ignore */
+      }
+      if (rel === "next") {
+        var u = absoluteUrl(links[i].getAttribute("href") || "", currentUrl);
+        if (isHttpUrl(u) && u !== currentUrl) {
+          return u;
+        }
+      }
+    }
+    for (var j = 0; j < links.length; j++) {
+      if (nextText.test(textOf(links[j]).trim())) {
+        var u2 = absoluteUrl(links[j].getAttribute("href") || "", currentUrl);
+        if (isHttpUrl(u2) && u2 !== currentUrl) {
+          return u2;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Replace the page-number token in a pagination URL with "{n}".
+  // Supported shapes: ?page=N / &page=N, /trang-N, /page/N, trailing /N.
+  function pageUrlTemplate(url, page) {
+    if (/([?&]page=)\d+/.test(url)) {
+      return url.replace(/([?&]page=)\d+/, "$1{n}");
+    }
+    if (/(\/trang-)\d+/.test(url)) {
+      return url.replace(/(\/trang-)\d+/, "$1{n}");
+    }
+    if (/(\/page\/)\d+/.test(url)) {
+      return url.replace(/(\/page\/)\d+/, "$1{n}");
+    }
+    if (/(\/)\d+(\/?)$/.test(url) && url.indexOf("/" + page) !== -1) {
+      return url.replace(/(\/)\d+(\/?)$/, "$1{n}$2");
+    }
+    return null;
+  }
+
+  // Numbered TOC pagination: { maxPage, urlFor(page) } or null. Built only
+  // from real links on the page: the href of the highest-numbered link
+  // gives the URL template. Returns null when there are fewer than two
+  // numbered links (no usable pagination).
+  function parseNumberedPagination(doc, currentUrl) {
+    var numbered = [];
+    var links = doc.querySelectorAll("a[href]");
+    links.forEach(function (a) {
+      var t = textOf(a).trim();
+      if (!/^\d+$/.test(t)) {
+        return;
+      }
+      var n = parseInt(t, 10);
+      if (n < 1 || n > 10000) {
+        return;
+      }
+      var abs = absoluteUrl(a.getAttribute("href") || "", currentUrl);
+      if (!isHttpUrl(abs)) {
+        return;
+      }
+      numbered.push({ page: n, url: abs });
+    });
+    if (numbered.length < 2) {
+      return null;
+    }
+    var maxPage = 0;
+    numbered.forEach(function (e) {
+      if (e.page > maxPage) {
+        maxPage = e.page;
+      }
+    });
+    if (maxPage < 2) {
+      return null;
+    }
+    var sample = null;
+    numbered.forEach(function (e) {
+      if (e.page === maxPage) {
+        sample = e;
+      }
+    });
+    if (!sample) {
+      return null;
+    }
+    var template = pageUrlTemplate(sample.url, sample.page);
+    if (!template) {
+      return null;
+    }
+    return {
+      maxPage: maxPage,
+      urlFor: function (n) {
+        return template.replace("{n}", String(n));
+      },
+    };
+  }
+
+  // Walk EVERY page of a table of contents starting from `firstDoc` (already
+  // fetched) at `firstUrl`, collecting + deduping chapter links across all
+  // pages, in page order. Numbered pagination (when present) is fetched in
+  // parallel batches; otherwise "next page" links are followed one by one.
+  // Stops at MAX_TOC_PAGES, on a fetch error, or (sequential mode only)
+  // when a page adds no new chapters. Returns a Promise of the merged list.
+  function paginateToc(firstDoc, firstUrl, selectors) {
+    var seen = {};
+    var all = [];
+    seen["__page__" + firstUrl] = true;
+    function addChapters(chapters) {
+      var added = 0;
+      chapters.forEach(function (c) {
+        if (!seen[c.url]) {
+          seen[c.url] = true;
+          all.push(c);
+          added++;
+        }
+      });
+      return added;
+    }
+    addChapters(collectChaptersFromDoc(firstDoc, selectors, firstUrl));
+
+    var numbered = parseNumberedPagination(firstDoc, firstUrl);
+    if (numbered && numbered.maxPage > 1) {
+      var pages = [];
+      for (var p = 2; p <= numbered.maxPage && pages.length < MAX_TOC_PAGES - 1; p++) {
+        pages.push(p);
+      }
+      // Fetch in parallel batches, in page order; a failed page stops the
+      // batches after it (a 404 past the last real page means the end).
+      var chain = Promise.resolve(true);
+      for (var b = 0; b < pages.length; b += TOC_FETCH_BATCH) {
+        (function (batch) {
+          chain = chain.then(function (keepGoing) {
+            if (!keepGoing) {
+              return false;
+            }
+            return Promise.all(batch.map(function (page) {
+              return fetchDocument(numbered.urlFor(page))
+                .then(function (doc) {
+                  return { page: page, doc: doc };
+                })
+                .catch(function () {
+                  return { page: page, doc: null };
+                });
+            })).then(function (results) {
+              var ok = true;
+              results.sort(function (a, b) {
+                return a.page - b.page;
+              });
+              for (var i = 0; i < results.length; i++) {
+                if (!results[i].doc) {
+                  ok = false;
+                  break;
+                }
+                addChapters(collectChaptersFromDoc(results[i].doc, selectors, numbered.urlFor(results[i].page)));
+              }
+              return ok;
+            });
+          });
+        })(pages.slice(b, b + TOC_FETCH_BATCH));
+      }
+      return chain.then(function () {
+        return all;
+      });
+    }
+
+    // No numbered pagination: follow "next page" links one by one.
+    var currentDoc = firstDoc;
+    var currentUrl = firstUrl;
+    var hops = 0;
+    function nextStep() {
+      if (hops >= MAX_TOC_PAGES - 1) {
+        return Promise.resolve(all);
+      }
+      var nextUrl = findNextPageUrl(currentDoc, currentUrl);
+      if (!nextUrl || seen["__page__" + nextUrl]) {
+        return Promise.resolve(all);
+      }
+      seen["__page__" + nextUrl] = true;
+      hops++;
+      return fetchDocument(nextUrl).then(function (doc) {
+        var added = addChapters(collectChaptersFromDoc(doc, selectors, nextUrl));
+        if (added === 0) {
+          return all;
+        }
+        currentDoc = doc;
+        currentUrl = nextUrl;
+        return nextStep();
+      }).catch(function () {
+        return all;
+      });
+    }
+    return nextStep();
+  }
+
   function handleScan(requestId) {
     try {
       var rule = siteRule();
       var selectors = rule && rule.list ? [rule.list] : GENERIC_LIST_SELECTORS;
-      var chapters = collectLinksFrom(document, selectors);
-      if (chapters.length === 0) {
-        chapters = collectLinksHeuristic(document);
+      var tocUrl = findTocLink(document);
+      var onPageChapters = collectLinksFrom(document, selectors);
+      if (onPageChapters.length === 0) {
+        onPageChapters = collectLinksHeuristic(document);
       }
-      if (chapters.length > 0) {
+
+      function reply(chapters, title, url, source) {
         post({
           type: "yx.scanResult",
           requestId: requestId,
-          title: pageTitle(),
-          url: location.href,
-          source: "page",
+          title: title,
+          url: url,
+          source: source,
           top: IS_TOP,
           chapters: chapters,
         });
-        return;
       }
-      // No list on this page (probably a chapter page): follow the TOC link.
-      var tocUrl = findTocLink(document);
-      if (!tocUrl) {
-        post({
-          type: "yx.scanResult",
-          requestId: requestId,
-          title: pageTitle(),
-          url: location.href,
-          source: "page",
-          top: IS_TOP,
-          chapters: [],
-        });
-        return;
-      }
-      fetch(tocUrl, { credentials: "include" })
-        .then(function (resp) {
-          if (!resp.ok) {
-            throw new Error("HTTP " + resp.status);
-          }
-          return resp.text();
-        })
-        .then(function (html) {
-          var doc = new DOMParser().parseFromString(html, "text/html");
-          var tocChapters = collectLinksFrom(doc, selectors);
-          if (tocChapters.length === 0) {
-            tocChapters = collectLinksHeuristic(doc);
-          }
-          var titleEl = doc.querySelector("h1");
-          post({
-            type: "yx.scanResult",
-            requestId: requestId,
-            title: titleEl ? textOf(titleEl) : pageTitle(),
-            url: tocUrl,
-            source: "toc",
-            top: IS_TOP,
-            chapters: tocChapters,
+
+      // The table of contents is authoritative: a chapter page only carries
+      // a partial list (MeTruyenChu chapter pages show a handful of chapter
+      // links — 8 for a 4000+ chapter novel, 2026-12-10), so whenever a TOC
+      // link exists, follow it and walk EVERY TOC page instead of trusting
+      // the current page's list.
+      if (tocUrl && tocUrl !== location.href) {
+        fetchDocument(tocUrl)
+          .then(function (tocDoc) {
+            var titleEl = tocDoc.querySelector("h1");
+            var tocTitle = titleEl ? textOf(titleEl) : pageTitle();
+            return paginateToc(tocDoc, tocUrl, selectors).then(function (chapters) {
+              if (chapters.length === 0 && onPageChapters.length > 0) {
+                // The TOC page gave nothing usable (e.g. a JS-loaded list):
+                // fall back to what this page has rather than reporting zero.
+                reply(onPageChapters, pageTitle(), location.href, "page");
+              } else {
+                reply(chapters, tocTitle, tocUrl, "toc");
+              }
+            });
+          })
+          .catch(function (e) {
+            fail(requestId, "toc_fetch_failed", String(e && e.message || e));
           });
-        })
-        .catch(function (e) {
-          fail(requestId, "toc_fetch_failed", String(e && e.message || e));
+        return;
+      }
+
+      // No (other) TOC link: this page IS the list (novel main page or a
+      // TOC page). Still paginate — the list may span several pages.
+      if (onPageChapters.length > 0) {
+        paginateToc(document, location.href, selectors).then(function (chapters) {
+          reply(chapters, pageTitle(), location.href, "page");
+        }).catch(function (e) {
+          fail(requestId, "scan_failed", String(e && e.message || e));
         });
+        return;
+      }
+
+      reply([], pageTitle(), location.href, "page");
     } catch (e) {
       fail(requestId, "scan_failed", String(e && e.message || e));
     }
@@ -770,11 +1002,48 @@
    * 2026-12-10). The manifest is usually reachable from the DOM itself:
    *  1. a data-* attribute on the video element or an ancestor
    *     (data-source / data-url / data-src, sometimes JSON-ish), then
-   *  2. an inline <script> holding the player config.
+   *  2. the Resource Timing timeline: the player MUST fetch the manifest
+   *     over the network to play, so its URL shows up in
+   *     performance.getEntriesByType("resource") even when the page never
+   *     prints it in the DOM (dynamic players, external player bundles —
+   *     hoathinh3d.si, 2026-12-10), then
+   *  3. an inline <script> holding the player config.
    * Returns an absolute http(s) manifest URL, or null when nothing is found.
    * The first script match wins: a wrong manifest is still strictly better
    * than a blob: URL (which can never download), and the picker shows the
    * video title so a mismatch is visible before downloading. */
+  function findManifestUrlInPerformance() {
+    // Entries are chronological, so the FIRST manifest entry is the master
+    // playlist the player started with. Caveat: the timeline buffer is
+    // capped (~150 entries) and old entries are evicted — on a long video
+    // the manifest may already be gone by the time the user opens the
+    // dialog. Best-effort only; callers fall back to the DOM / script
+    // search. Each frame has its own timeline, and yx.scanMedia runs in
+    // every frame, so the player iframe's own entries are checked too.
+    try {
+      if (!performance || typeof performance.getEntriesByType !== "function") {
+        return null;
+      }
+      var entries = performance.getEntriesByType("resource") || [];
+      for (var i = 0; i < entries.length; i++) {
+        var name = entries[i] && entries[i].name;
+        if (!name) {
+          continue;
+        }
+        if (MANIFEST_EXTENSIONS.test(name)) {
+          return name;
+        }
+        var m = MANIFEST_URL_PATTERN.exec(name);
+        if (m) {
+          return m[0];
+        }
+      }
+    } catch (e) {
+      /* performance unavailable — ignore */
+    }
+    return null;
+  }
+
   function findManifestUrlInPage(videoEl) {
     var el = videoEl;
     while (el) {
@@ -805,6 +1074,10 @@
         break;
       }
       el = el.parentElement;
+    }
+    var perf = findManifestUrlInPerformance();
+    if (perf) {
+      return perf;
     }
     try {
       var scripts = document.querySelectorAll("script");
