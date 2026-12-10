@@ -7,7 +7,7 @@ package org.mozilla.fenix.downloads2
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.ServiceInfo
+import android.content.pm.ServiceInfo
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
