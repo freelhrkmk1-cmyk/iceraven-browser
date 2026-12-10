@@ -157,7 +157,8 @@ class NovelDownloadDialogFragment : DialogFragment() {
             }
             is NovelDownloadState.Fetching -> {
                 binding.novelStatusText.text =
-                    getString(R.string.novel_download_status_fetching, state.done, state.total)
+                    getString(R.string.novel_download_status_fetching, state.done, state.total) +
+                        "\n" + getString(R.string.novel_download_status_fetching_background)
                 setInputsEnabled(false)
                 setProgressVisible(true)
                 binding.downloadProgressBar.isIndeterminate = false

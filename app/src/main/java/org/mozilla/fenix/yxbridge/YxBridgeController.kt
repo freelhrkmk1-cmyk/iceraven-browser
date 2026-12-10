@@ -185,8 +185,8 @@ class YxBridgeController(
 
     /**
      * Registers [handler] as the background message handler for this extension on [port].
-     * Only needed for messages the extension's background script sends; the novel feature
-     * does not use a background script.
+     * Only needed for messages the extension's background script sends — the novel
+     * background fetcher ([org.mozilla.fenix.novel.NovelFetchWorker]) uses it.
      */
     fun registerBackgroundHandler(
         handler: MessageHandler,
@@ -194,6 +194,62 @@ class YxBridgeController(
     ) {
         extensionController.registerBackgroundMessageHandler(handler, port)
     }
+
+    /**
+     * Registers [listener] for [types] arriving from the extension's BACKGROUND page
+     * through the shared [YxBackgroundRouter]. Several features can listen on the
+     * background port at once: the router is the single engine-level handler, and it
+     * fans incoming messages out by type — exactly like [YxBridgeRouter] does for
+     * content messages. Registering a feature's own handler directly would silently
+     * replace the others for the same port.
+     *
+     * The router also captures the background page's port when it says hello
+     * (`yx.bgReady`, see [YxBackgroundPort]): native code can then send requests
+     * to the background page with [sendBackgroundMessage] without holding any tab.
+     *
+     * Call [unregisterBackgroundRoutedHandler] with the same [types] and [listener]
+     * instance when the feature's lifetime ends.
+     */
+    fun registerBackgroundRoutedHandler(
+        types: Set<String>,
+        listener: YxBridgeListener,
+        port: String = DEFAULT_PORT,
+    ) {
+        types.forEach { YxBackgroundRouter.addListener(it, listener) }
+        extensionController.registerBackgroundMessageHandler(YxBackgroundRouter, port)
+    }
+
+    /** Removes a [listener] previously added with [registerBackgroundRoutedHandler]. */
+    fun unregisterBackgroundRoutedHandler(
+        types: Set<String>,
+        listener: YxBridgeListener,
+    ) {
+        types.forEach { YxBackgroundRouter.removeListener(it, listener) }
+    }
+
+    /**
+     * Sends [message] to the extension's background page over its stored port
+     * (captured from its `yx.bgReady` hello), or `false` when no background
+     * port is known yet. Unlike [sendContentMessage] this needs NO tab and NO
+     * session — that is what lets a novel download run while the user browses
+     * normally or the tab is closed.
+     */
+    fun sendBackgroundMessage(message: JSONObject): Boolean {
+        val backgroundPort = YxBackgroundPort.port ?: run {
+            logger.debug("YX Bridge: no background port connected, message not sent: ${message.optString("type")}")
+            return false
+        }
+        return try {
+            backgroundPort.postMessage(message)
+            true
+        } catch (t: Throwable) {
+            logger.error("Failed to send YX Bridge background message: ${message.optString("type")}", t)
+            false
+        }
+    }
+
+    /** Whether the background page's port is known (it said `yx.bgReady`). */
+    fun isBackgroundPortConnected(): Boolean = YxBackgroundPort.port != null
 
     /** Sends [message] to the content script running in [session], or `false` if no port is connected. */
     fun sendContentMessage(
@@ -239,12 +295,15 @@ class YxBridgeController(
          * the dead record. The id was therefore changed (manifest 1.0.2) so every
          * install picks up the fixed manifest; the content script self-disables
          * under a stale record (see the stale-record guard in yx-bridge-content.js).
-         * NEVER change this id without also changing the manifest id to match.
+         * The id changed AGAIN to `yx-bridge3@yx.browser` (manifest 1.0.3,
+         * 2026-12-10) when the background page was added: the manifest change
+         * needs a new id for the same reason. NEVER change this id without also
+         * changing the manifest id to match.
          */
-        const val EXTENSION_ID = "yx-bridge2@yx.browser"
+        const val EXTENSION_ID = "yx-bridge3@yx.browser"
 
         /** Manifest version bundled in the APK. Must match `version` in manifest.json. */
-        const val BRIDGE_MANIFEST_VERSION = "1.0.2"
+        const val BRIDGE_MANIFEST_VERSION = "1.0.3"
 
         /** Resource URL of the extension inside the APK (see WebExtensionRuntime.installBuiltInWebExtension). */
         const val EXTENSION_URL = "resource://android/assets/extensions/yx-bridge/"
@@ -338,5 +397,65 @@ abstract class YxContentMessageHandler : MessageHandler {
             return
         }
         onYxMessage(type, message, port)
+    }
+}
+
+/**
+ * The extension background page's native port, process-wide.
+ *
+ * The background page (yx-bridge-background.js) connects its own native port
+ * when it starts and says `yx.bgReady` — on connect and every 15 s after, so
+ * a feature that starts later still learns the port (a hello sent before the
+ * feature registered its handler would otherwise be lost). [YxBackgroundRouter]
+ * stores the port here on every hello; native code sends requests to the
+ * background page through it ([YxBridgeController.sendBackgroundMessage])
+ * without holding any tab. The port is re-stored on every hello, so a
+ * background page that restarts (extension re-installed, runtime restarted)
+ * is picked up again without any feature code noticing.
+ */
+object YxBackgroundPort {
+    @Volatile
+    var port: Port? = null
+}
+
+/**
+ * The single shared background-message handler for the YX Bridge port.
+ *
+ * Mirrors [YxBridgeRouter] for content messages: mozilla-components allows
+ * only one background handler per port, so features that each registered
+ * their own would silently replace each other. The router is the one
+ * engine-level handler; features register per-type [YxBridgeListener]s
+ * instead, and all listeners for a type are called. A listener that throws
+ * is logged and skipped — it cannot break delivery to the others.
+ *
+ * The router also captures the background page's port on every `yx.bgReady`
+ * hello (see [YxBackgroundPort]) before fanning the message out — even when
+ * no feature is currently listening for `yx.bgReady`, the port must be
+ * remembered for the next feature that needs it.
+ */
+object YxBackgroundRouter : YxContentMessageHandler() {
+    private val logger = Logger("yx-bridge-bg-router")
+
+    private val listeners = ConcurrentHashMap<String, CopyOnWriteArraySet<YxBridgeListener>>()
+
+    fun addListener(type: String, listener: YxBridgeListener) {
+        listeners.getOrPut(type) { CopyOnWriteArraySet() }.add(listener)
+    }
+
+    fun removeListener(type: String, listener: YxBridgeListener) {
+        listeners[type]?.remove(listener)
+    }
+
+    override fun onYxMessage(type: String, payload: JSONObject, port: Port) {
+        if (type == "yx.bgReady") {
+            YxBackgroundPort.port = port
+        }
+        listeners[type]?.forEach { listener ->
+            try {
+                listener(type, payload, port)
+            } catch (e: Exception) {
+                logger.error("YX Bridge background router listener failed for $type", e)
+            }
+        }
     }
 }

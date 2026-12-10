@@ -1,9 +1,11 @@
 # YX Bridge — message protocol
 
-The YX Bridge is the single built-in WebExtension (`yx-bridge2@yx.browser`) that lets
+The YX Bridge is the single built-in WebExtension (`yx-bridge3@yx.browser`) that lets
 YX features talk to web pages. GeckoView has no `evaluateJS`, so **all** page
 interaction goes through this bridge. There is exactly one extension, one content
-script (`app/src/main/assets/extensions/yx-bridge/yx-bridge-content.js`), and one
+script (`app/src/main/assets/extensions/yx-bridge/yx-bridge-content.js`), one
+background page (`yx-bridge-background.js`, fetches novel chapters without any
+tab), shared extraction (`yx-extract.js`, loaded before both), and one
 native port (`yxNovel`).
 
 > Manifest / permission history (read before touching the manifest): the
@@ -19,9 +21,12 @@ native port (`yxNovel`).
 > `yx-bridge2@yx.browser` (manifest 1.0.2, permissions
 > `nativeMessaging` + `nativeMessagingFromContent` + `geckoViewAddons` +
 > `<all_urls>`), and the content script self-disables under a stale record
-> (stale-record guard at the top of `yx-bridge-content.js`). Rule: **any**
-> future manifest/permission change needs a NEW extension id, or a clean
-> app reinstall — never assume an install-over re-reads the manifest.
+> (stale-record guard at the top of `yx-bridge-content.js`). The id changed
+> AGAIN to `yx-bridge3@yx.browser` (manifest 1.0.3, 2026-12-10) when the
+> background page was added, for the same reason; the background page has
+> the same stale-record guard. Rule: **any** future manifest/permission
+> change needs a NEW extension id, or a clean app reinstall — never assume
+> an install-over re-reads the manifest.
 
 Batch B (media / link capture) extends this same bridge: add new `yx.*` message
 types below and a new handler in the feature code. Do NOT create a second
@@ -103,6 +108,13 @@ That asymmetry shapes the whole protocol:
 | `yx.charTapEnable` | `requestId` | Install the tap-a-character click listener on this page (Chinese Phase 2). Content replies `yx.charTapEnabled`. |
 | `yx.charTapDisable` | `requestId` | Remove the tap-a-character click listener again. Content replies `yx.charTapDisabled`. |
 
+### Native → background page
+
+| type | fields | meaning |
+|---|---|---|
+| `yx.fetchChapter` | `requestId`, `url` | Same fetch as the content-script version, but run by the background page with NO tab involved (see "Background download" below). The background page replies with the same `yx.chapterChunk` / `yx.chapterEnd` / `yx.error` messages on its own port. |
+| `yx.ping` | `requestId` | Liveness check. Background replies `yx.pong`. |
+
 ### Content → native
 
 | type | fields | meaning |
@@ -119,6 +131,16 @@ That asymmetry shapes the whole protocol:
 | `yx.mediaResult` | `requestId`, `pageUrl`, `pageTitle`, `top`, `frameUrl`, `items: [{kind, url, title, mimeType, isBlob, durationSeconds}]` | Media found in ONE frame. `kind` is `video` \| `audio` \| `file` \| `manifest` (`manifest` = `.m3u8` / `.mpd`). `isBlob` means the URL is a `blob:` URL that cannot be downloaded directly — on a hard host (YouTube / TikTok / Facebook / Instagram) the native side uses yt-dlp against the page URL instead; on any other host the native side drops the item, so the scan reports no media rather than a dead link. `mimeType` is a guess from the file extension (may be null). At most 100 items, titles truncated to 120 chars, so the message stays small. The native side gathers replies from all frames for ~1.5 s and merges them (dedup by kind+URL, top frame's page URL/title win). |
 | `yx.videoDownloadTap` | `url`, `title` | **Event, not a request**: the user tapped the floating "↓ Tải video" button on a video (see "Floating download button" below). No reply is expected — opening the download dialog IS the response. |
 | `yx.error` | `requestId`, `code`, `message` | The request failed. |
+
+### Background page → native
+
+| type | fields | meaning |
+|---|---|---|
+| `yx.bgReady` | — | Hello: the background page just connected its native port (on connect and every 15 s after, so a worker starting later still learns the port). No page data. The native side stores the port ([YxBackgroundPort]) and sends fetch requests on it; if nobody listens it is silently dropped. |
+| `yx.chapterChunk` | `requestId`, `index`, `total`, `text` | Same as the content-script version: one chunk of a chapter's text. |
+| `yx.chapterEnd` | `requestId`, `title`, `length` | Same as the content-script version: last message of a chapter. |
+| `yx.error` | `requestId`, `code`, `message` | The request failed (same codes as the content-script version). |
+| `yx.pong` | `requestId` | Reply to `yx.ping`. |
 
 ### Error codes
 
@@ -205,10 +227,88 @@ That asymmetry shapes the whole protocol:
   and navigation chrome are stripped in the page; the user's editable ad-keyword
   list is applied later, in Kotlin (`NovelTextCleaner`), so the keyword list is
   the single source of truth.
-- Chapters are fetched **sequentially**, one request at a time, with a short pause
-  between chapters, in the user's logged-in session — so chapters the user can
-  read can be downloaded, and chapters that need payment/login fail with
-  `login_required` and are listed as missing in the final TXT.
+- Chapters are fetched **in the background, in parallel (6 at a time)** — see
+  "Background download" below. The fetch runs in the user's logged-in session,
+  so chapters the user can read can be downloaded, and chapters that need
+  payment/login fail with `login_required` and are listed as missing in the
+  final TXT. The single-chapter scope ("Chỉ chương hiện tại") still fetches
+  through the tab's content script, in the dialog, as before.
+
+## Background download (novel TXT: fast + fully background)
+
+Acceptance criterion, Li 2026-12-10 17:37: while a novel downloads, the user
+must be able to use the browser normally — the old build blocked the browser
+for the whole download (sequential fetch in the foreground dialog, tied to the
+open tab; killing the app lost the run). The download must run fully in the
+background: no tab held, no dialog held, continues when the app goes to the
+background or is closed, progress in a notification, and a re-download
+resumes instead of restarting.
+
+How it works:
+- **Fetch lives in the extension's background page** (`yx-bridge-background.js`,
+  manifest 1.0.3, id `yx-bridge3@yx.browser`). The background page has no tab
+  and no page DOM; it fetches chapter URLs with `fetch(url, {credentials:
+  "include"})` and extracts text with the shared `yx-extract.js` (same rules
+  as the content script — one implementation, no drift). The extension's host
+  permission (`<all_urls>`) lets that request carry the site's cookies and
+  read the response, so the session is the same one the user browses with,
+  including logged-in / VIP chapters. No cookies are ever read or sent to
+  native code; only extracted chapter text goes back over the port.
+- **The native driver is a WorkManager foreground-service worker**
+  ([NovelFetchWorker]): it installs the bridge, registers a background
+  handler, waits for the background page's port (`yx.bgReady`), and sends
+  `yx.fetchChapter` requests 6 at a time (sliding window, each with its own
+  requestId; replies are correlated in a multi-slot pending map, not the
+  controller's single slot). Each finished chapter is written to a file
+  immediately (atomic temp + rename). Progress shows in a foreground
+  notification (with a Hủy action) and in the dialog while it is open.
+  When every chapter is fetched or recorded missing, the worker writes the
+  final manifest and enqueues the assembly worker itself — the dialog may be
+  long gone by then.
+- **Resume is the job dir**: one file per fetched chapter, never deleted
+  until assembly finishes. A re-enqueued worker (same job id) skips every
+  chapter whose file exists. A failed chapter leaves no file and is
+  re-attempted. The controller reuses a previous unfinished job for the same
+  novel (matched by output file name) when the user taps download again.
+- **Closing the dialog does not stop the download** — the controller's
+  `cancel()` only stops observing. The notification's Hủy action cancels
+  the work (fetch + assembly, by per-job tag); partial data is kept.
+
+Why NOT the alternatives (decided 2026-12-10, read before revisiting):
+- Native OkHttp fetch in the worker would need Gecko's cookie jar, which
+  the app cannot read — `document.cookie` misses HttpOnly session cookies,
+  and GeckoView exposes no cookie API to the app. A cookie snapshot would
+  need a background script to read them anyway, and a second HTML parser
+  (jsoup) plus a second extraction implementation in Kotlin.
+- Keeping the fetch in the tab's content script but driving it from the
+  worker (the round-4 first draft) was REJECTED: it still holds the tab —
+  closing the tab kills the port — which fails the acceptance criterion.
+
+Honest limits (do not promise otherwise):
+- The tab must NOT be needed, but the APP PROCESS must stay alive while
+  the foreground service runs: swiping the app away does not kill it (the
+  service keeps it alive), but a force-stop kills it like any app's work.
+  If the process dies, WorkManager retries the worker and it resumes from
+  the persisted chapter files — but only once the app process is alive
+  again with the Gecko runtime (the retry re-installs the bridge, which
+  restarts the background page). If the tab is closed, nothing is lost:
+  the job does not depend on any tab.
+- The background page's fetch relies on the extension's host permission
+  letting `fetch(..., {credentials:"include"})` carry the site's cookies
+  from a background page — standard Firefox extension behavior, but
+  UNVERIFIED on a real phone until the first background download runs.
+  If it ever fails (chapters coming back `login_required` while the same
+  chapters read fine in the tab), the fallback is the content-script path
+  (single-chapter scope) — and the next step is a cookie snapshot via the
+  background page's `browser.cookies` API, not a silent retry.
+- A chapter that fails only because the background port is gone mid-run
+  aborts the whole job (no manifest written, job stays resumable) instead
+  of being recorded as missing — a wrong missing list would be worse than
+  a paused download.
+- The background page says `yx.bgReady` on connect AND every 15 s: a
+  worker starting after the page connected would otherwise wait forever
+  for a hello that already happened. The hello is tiny and idempotent;
+  the native side just re-stores the port.
 
 ## Feature: media / video download (`yx.scanMedia`)
 
@@ -324,6 +424,9 @@ That asymmetry shapes the whole protocol:
    zoom can cancel it, and a `selectionchange` observer while enabled), and
    the floating video download button, which only observes page mutations and
    shows its own button while a video is visible (it sends nothing until tapped).
+   The background page has one more narrow exception: its `yx.bgReady` hello
+   repeats every 15 s (a tiny port message, no page data) so a worker starting
+   later still learns the port — see "Background download".
 6. Handlers are shared through `YxBridgeRouter`: a feature registers per-type
    listeners instead of its own engine-level handler, and removes them when its
    lifetime ends. A listener that throws is logged and skipped — it must never

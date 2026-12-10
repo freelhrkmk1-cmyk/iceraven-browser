@@ -5,13 +5,17 @@
 package org.mozilla.fenix.novel
 
 import android.content.Context
+import androidx.work.Constraints
 import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
+import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.TimeoutCancellationException
@@ -42,10 +46,7 @@ import org.mozilla.fenix.yxbridge.YxContentMessageHandler
  *
  * Created lazily by [NovelDownloadDialogFragment] — nothing here runs at app startup.
  * All page reads go through the YX Bridge content script, inside the user's logged-in
- * session, so chapters the user can read can be downloaded. Fetching happens here,
- * sequentially, one chapter at a time; the heavy file work (ad filtering, TXT assembly,
- * writing to Downloads) happens in [NovelDownloadWorker] via WorkManager, so it
- * survives the user leaving the dialog.
+ * session, so chapters the user can read can be downloaded.
  *
  * Flow:
  * 1. [prepare] — installs the bridge (idempotent), registers the content handler for the
@@ -55,11 +56,17 @@ import org.mozilla.fenix.yxbridge.YxContentMessageHandler
  *    comes back at all (stale/dead frame port), the tab is reloaded once and the scan
  *    is retried.
  * 2. The user picks a scope (All / Range / Current) in the dialog.
- * 3. [startDownload] — fetches the chapters through the content script, streaming each
- *    chapter's text to a file in the job's cache dir as it arrives (bounded memory),
- *    then writes a manifest and enqueues [NovelDownloadWorker].
- * 4. The worker assembles the TXT, writes it to Downloads via MediaStore, and the
- *    controller reports [NovelDownloadState.Done] once the work finishes.
+ * 3. [startDownload] — for All / Range, writes the job manifest and enqueues
+ *    [NovelFetchWorker], which fetches the chapters through the bridge's
+ *    BACKGROUND page (no tab held, no dialog held) as a foreground-service
+ *    WorkManager job with a progress notification — the download keeps running
+ *    while the user browses normally, closes the tab, or puts the app in the
+ *    background. The controller only observes the worker's progress and, once
+ *    it finishes, the assembly worker it enqueued. For Current (one chapter),
+ *    the fetch still runs here through the tab, as before.
+ * 4. [NovelDownloadWorker] assembles the TXT, writes it to Downloads via
+ *    MediaStore, and the controller reports [NovelDownloadState.Done] once the
+ *    work finishes and the saved file is verified.
  *
  * Chapters that need login / payment fail with `login_required` and are listed as
  * missing in the final TXT — never silently skipped, never faked.
@@ -67,7 +74,8 @@ import org.mozilla.fenix.yxbridge.YxContentMessageHandler
  * @param context Application context (cache dir, WorkManager, strings).
  * @param engine Engine runtime the bridge extension is installed in.
  * @param store Browser store, used to resolve the tab and its engine session.
- * @param scope Coroutine scope tied to the dialog's lifetime; cancelling it cancels the job.
+ * @param scope Coroutine scope tied to the dialog's lifetime; cancelling it stops
+ *   the controller OBSERVING the download — the background job keeps running.
  */
 class NovelDownloadController(
     private val context: Context,
@@ -275,141 +283,293 @@ class NovelDownloadController(
     }
 
     /** Fetches the chapters for [downloadScope] and enqueues the assembly worker. */
+    /** Starts the download for [downloadScope].
+     *
+     * All / Range: the chapters are fetched by [NovelFetchWorker] through the
+     * bridge's background page — no tab held, no dialog held. This function
+     * only writes the job manifest, enqueues the worker, and observes its
+     * progress; closing the dialog (or the app) does not stop the download.
+     * Current: one chapter, fetched here through the tab as before.
+     */
     fun startDownload(downloadScope: NovelDownloadScope) {
         val ready = _state.value
         if (ready !is NovelDownloadState.ScanReady) {
             return
         }
         job = scope.launch {
-            val jobId = java.util.UUID.randomUUID().toString()
-            val jobDir = File(File(context.cacheDir, JOB_DIR_NAME), jobId).apply { mkdirs() }
-            val chaptersDir = File(jobDir, CHAPTERS_DIR_NAME).apply { mkdirs() }
-
-            val fetched = ArrayList<Pair<String, String>>()
-            val missing = ArrayList<Pair<String, String>>()
             val fileName = NovelTextCleaner.sanitizeFileName(novelTitle)
-
             when (downloadScope) {
                 is NovelDownloadScope.Current -> {
-                    _state.value = NovelDownloadState.Fetching(0, 1)
-                    val tab = store.state.findTab(tabId ?: return@launch)
-                    val session = tab?.engineState?.engineSession
-                    if (session == null) {
-                        _state.value = NovelDownloadState.Error(context.getString(R.string.novel_download_no_tab))
-                        return@launch
-                    }
-                    when (val result = request(session, JSONObject().put("type", "yx.extractCurrent"), CHAPTER_TIMEOUT_MS)) {
-                        is BridgeResult.ChapterResult -> {
-                            val file = writeChapterFile(chaptersDir, 0, result.text)
-                            fetched.add(result.title.ifEmpty { novelTitle } to file.name)
-                        }
-                        is BridgeResult.Failure -> {
-                            missing.add(novelTitle to result.code)
-                        }
-                        else -> Unit
-                    }
-                    _state.value = NovelDownloadState.Fetching(1, 1)
+                    startCurrentChapter(fileName)
                 }
                 is NovelDownloadScope.All -> {
-                    fetchChapters(
-                        chapters = scannedChapters,
-                        chaptersDir = chaptersDir,
-                        fetched = fetched,
-                        missing = missing,
-                    )
+                    startBackgroundDownload(scannedChapters, fileName)
                 }
                 is NovelDownloadScope.Range -> {
                     val from = downloadScope.from.coerceAtLeast(1)
                     val to = downloadScope.to.coerceAtMost(scannedChapters.size)
-                    fetchChapters(
-                        chapters = scannedChapters.subList(from - 1, to),
-                        chaptersDir = chaptersDir,
-                        fetched = fetched,
-                        missing = missing,
-                    )
+                    startBackgroundDownload(scannedChapters.subList(from - 1, to), fileName)
                 }
             }
+        }
+    }
 
-            if (fetched.isEmpty()) {
-                _state.value = NovelDownloadState.Error(
-                    context.getString(
-                        R.string.novel_download_status_error,
-                        "không tải được chương nào",
-                    ),
-                )
-                return@launch
+    /** Fetches just the chapter of the page the user is viewing (one chapter,
+     * through the tab's content script), then assembles it like any job. */
+    private suspend fun startCurrentChapter(fileName: String) {
+        val jobId = UUID.randomUUID().toString()
+        val jobDir = File(File(context.cacheDir, JOB_DIR_NAME), jobId).apply { mkdirs() }
+        val chaptersDir = File(jobDir, CHAPTERS_DIR_NAME).apply { mkdirs() }
+
+        val fetched = ArrayList<Pair<String, String>>()
+        val missing = ArrayList<Pair<String, String>>()
+
+        _state.value = NovelDownloadState.Fetching(0, 1)
+        val tab = store.state.findTab(tabId ?: return)
+        val session = tab?.engineState?.engineSession
+        if (session == null) {
+            _state.value = NovelDownloadState.Error(context.getString(R.string.novel_download_no_tab))
+            return
+        }
+        when (val result = request(session, JSONObject().put("type", "yx.extractCurrent"), CHAPTER_TIMEOUT_MS)) {
+            is BridgeResult.ChapterResult -> {
+                val file = writeChapterFile(chaptersDir, 0, result.text)
+                fetched.add(result.title.ifEmpty { novelTitle } to file.name)
             }
+            is BridgeResult.Failure -> {
+                missing.add(novelTitle to result.code)
+            }
+            else -> Unit
+        }
+        _state.value = NovelDownloadState.Fetching(1, 1)
 
-            writeManifest(
-                jobDir = jobDir,
-                jobId = jobId,
-                fileName = fileName,
-                chapters = fetched,
-                missing = missing,
+        if (fetched.isEmpty()) {
+            _state.value = NovelDownloadState.Error(
+                context.getString(
+                    R.string.novel_download_status_error,
+                    "không tải được chương nào",
+                ),
             )
+            return
+        }
 
-            val workRequest = OneTimeWorkRequestBuilder<NovelDownloadWorker>()
-                .setInputData(
-                    Data.Builder()
-                        .putString(NovelDownloadWorker.KEY_JOB_ID, jobId)
-                        .putString(NovelDownloadWorker.KEY_TITLE, novelTitle)
-                        .putString(NovelDownloadWorker.KEY_FILE_NAME, fileName)
-                        .build(),
-                )
-                .addTag(WORK_TAG)
-                .build()
-            WorkManager.getInstance(context).enqueue(workRequest)
-            _state.value = NovelDownloadState.Assembling
+        writeManifest(
+            jobDir = jobDir,
+            jobId = jobId,
+            fileName = fileName,
+            chapters = fetched,
+            missing = missing,
+        )
 
-            // Wait for the worker to finish so the dialog can show the result.
-            // A SUCCEEDED state alone is not proof the file exists: on
-            // 2026-12-10 the dialog said "Đã lưu" while Downloads was empty.
-            // The worker reports the saved file's Uri + verified size in its
-            // output Data; re-open that Uri here and only then show Done.
-            val finished = withContext(Dispatchers.IO) {
-                var info: WorkInfo?
-                do {
-                    delay(WORK_POLL_MS)
-                    info = try {
-                        WorkManager.getInstance(context).getWorkInfoById(workRequest.id).get()
-                    } catch (e: Exception) {
-                        logger.error("Failed to query novel download work info", e)
-                        null
-                    }
-                } while (info != null && !info.state.isFinished)
-                info
-            }
-            if (finished?.state == WorkInfo.State.SUCCEEDED) {
-                val outputUri = finished.outputData.getString(NovelDownloadWorker.OUTPUT_URI)
-                val outputBytes = finished.outputData.getLong(NovelDownloadWorker.OUTPUT_BYTES, 0)
-                val verifiedSize = verifySavedFile(outputUri, outputBytes)
-                if (verifiedSize > 0) {
-                    _state.value = NovelDownloadState.Done(
-                        fileName = fileName,
-                        missingChapters = missing.size,
-                        fileSizeBytes = verifiedSize,
-                    )
-                } else {
-                    logger.error("Novel worker succeeded but the saved file did not verify (uri=$outputUri, bytes=$outputBytes)")
+        val workRequest = OneTimeWorkRequestBuilder<NovelDownloadWorker>()
+            .setId(UUID.randomUUID())
+            .setInputData(
+                Data.Builder()
+                    .putString(NovelDownloadWorker.KEY_JOB_ID, jobId)
+                    .putString(NovelDownloadWorker.KEY_TITLE, novelTitle)
+                    .putString(NovelDownloadWorker.KEY_FILE_NAME, fileName)
+                    .build(),
+            )
+            .addTag(WORK_TAG)
+            .addTag(jobTag(jobId))
+            .build()
+        WorkManager.getInstance(context).enqueue(workRequest)
+        _state.value = NovelDownloadState.Assembling
+        waitForAssemblyAndVerify(workRequest.id, missing.size, fileName)
+    }
+
+    /**
+     * Hands [chapters] to the background fetch worker and observes it.
+     *
+     * Resume: if a previous job for this novel ([fileName]) never finished
+     * fetching, its job id and chapter list are reused — the worker skips
+     * every chapter whose file already exists and only fetches the rest, so
+     * tapping download again continues instead of starting over. (The stored
+     * list wins over a fresh scan: the site may have added chapters since,
+     * and those wait for the next fresh download.)
+     */
+    private suspend fun startBackgroundDownload(chapters: List<NovelChapterInfo>, fileName: String) {
+        val resumable = findResumableJob(fileName)
+        val fetchJob: NovelFetchJob
+        if (resumable != null) {
+            fetchJob = resumable
+            logger.debug("Resuming novel fetch job ${fetchJob.jobId} (${fetchJob.chapters.size} chapters)")
+        } else {
+            fetchJob = NovelFetchJob(
+                jobId = UUID.randomUUID().toString(),
+                novelTitle = novelTitle,
+                sourceUrl = sourceUrl,
+                fileName = fileName,
+                chapters = chapters,
+            )
+            writeFetchJobManifest(fetchJob)
+        }
+
+        val fetchWorkId = UUID.randomUUID()
+        val fetchRequest = OneTimeWorkRequestBuilder<NovelFetchWorker>()
+            .setId(fetchWorkId)
+            .setInputData(
+                Data.Builder()
+                    .putString(NovelFetchWorker.KEY_JOB_ID, fetchJob.jobId)
+                    .build(),
+            )
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build(),
+            )
+            .addTag(WORK_TAG)
+            .addTag(jobTag(fetchJob.jobId))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "yx-novel-fetch-${fetchJob.jobId}",
+            ExistingWorkPolicy.KEEP,
+            fetchRequest,
+        )
+        _state.value = NovelDownloadState.Fetching(0, fetchJob.chapters.size)
+
+        val fetchInfo = pollWorkInfo(fetchWorkId) { info ->
+            val done = info.progress.getInt(NovelFetchWorker.PROGRESS_DONE, 0)
+            val total = info.progress.getInt(NovelFetchWorker.PROGRESS_TOTAL, fetchJob.chapters.size)
+            _state.value = NovelDownloadState.Fetching(done, total)
+        }
+        when (fetchInfo?.state) {
+            WorkInfo.State.SUCCEEDED -> {
+                val assemblyWorkId = fetchInfo.outputData
+                    .getString(NovelFetchWorker.OUTPUT_ASSEMBLY_WORK_ID)
+                    ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                val missingCount = fetchInfo.outputData.getInt(NovelFetchWorker.OUTPUT_MISSING, 0)
+                if (assemblyWorkId == null) {
                     _state.value = NovelDownloadState.Error(
                         context.getString(
-                            R.string.novel_download_error_save_failed,
-                            "ghi xong nhưng không thấy file",
+                            R.string.novel_download_status_error,
+                            "ghép file",
                         ),
                     )
+                    return
                 }
-            } else {
-                val reason = finished?.outputData
-                    ?.getString(NovelDownloadWorker.OUTPUT_FAILURE_MESSAGE)
+                _state.value = NovelDownloadState.Assembling
+                waitForAssemblyAndVerify(assemblyWorkId, missingCount, fileName)
+            }
+            WorkInfo.State.CANCELLED -> {
+                _state.value = NovelDownloadState.Error(
+                    context.getString(R.string.novel_download_cancelled),
+                )
+            }
+            else -> {
+                val reason = fetchInfo?.outputData
+                    ?.getString(NovelFetchWorker.OUTPUT_FAILURE_MESSAGE)
                     ?.takeIf { it.isNotEmpty() }
                 _state.value = NovelDownloadState.Error(
                     reason ?: context.getString(
                         R.string.novel_download_status_error,
-                        "ghép file",
+                        "tải chương",
                     ),
                 )
             }
         }
+    }
+
+    /**
+     * Polls one WorkManager job until it finishes, calling [onProgress] on
+     * every poll so the dialog can show live progress. Returns the final
+     * [WorkInfo], or null when the work cannot be queried at all.
+     */
+    private suspend fun pollWorkInfo(
+        workId: UUID,
+        onProgress: (WorkInfo) -> Unit = {},
+    ): WorkInfo? {
+        return withContext(Dispatchers.IO) {
+            var info: WorkInfo?
+            do {
+                delay(WORK_POLL_MS)
+                info = try {
+                    WorkManager.getInstance(context).getWorkInfoById(workId).get()
+                } catch (e: Exception) {
+                    logger.error("Failed to query novel download work info", e)
+                    null
+                }
+                info?.let { onProgress(it) }
+            } while (info != null && !info.state.isFinished)
+            info
+        }
+    }
+
+    /**
+     * Waits for the assembly worker ([workId]) to finish and verifies the
+     * saved file before reporting Done.
+     *
+     * A SUCCEEDED state alone is not proof the file exists: on 2026-12-10
+     * the dialog said "Đã lưu" while Downloads was empty. The worker
+     * reports the saved file's Uri + verified size in its output Data;
+     * re-open that Uri here and only then show Done.
+     */
+    private suspend fun waitForAssemblyAndVerify(
+        workId: UUID,
+        missingChapters: Int,
+        fileName: String,
+    ) {
+        val finished = pollWorkInfo(workId)
+        if (finished?.state == WorkInfo.State.SUCCEEDED) {
+            val outputUri = finished.outputData.getString(NovelDownloadWorker.OUTPUT_URI)
+            val outputBytes = finished.outputData.getLong(NovelDownloadWorker.OUTPUT_BYTES, 0)
+            val verifiedSize = verifySavedFile(outputUri, outputBytes)
+            if (verifiedSize > 0) {
+                _state.value = NovelDownloadState.Done(
+                    fileName = fileName,
+                    missingChapters = missingChapters,
+                    fileSizeBytes = verifiedSize,
+                )
+            } else {
+                logger.error("Novel worker succeeded but the saved file did not verify (uri=$outputUri, bytes=$outputBytes)")
+                _state.value = NovelDownloadState.Error(
+                    context.getString(
+                        R.string.novel_download_error_save_failed,
+                        "ghi xong nhưng không thấy file",
+                    ),
+                )
+            }
+        } else {
+            val reason = finished?.outputData
+                ?.getString(NovelDownloadWorker.OUTPUT_FAILURE_MESSAGE)
+                ?.takeIf { it.isNotEmpty() }
+            _state.value = NovelDownloadState.Error(
+                reason ?: context.getString(
+                    R.string.novel_download_status_error,
+                    "ghép file",
+                ),
+            )
+        }
+    }
+
+    /** Finds a previous job for this novel ([fileName]) that never finished
+     * fetching: its job manifest exists but the assembly manifest (written
+     * only after fetching completes) does not. Newest first. */
+    private fun findResumableJob(fileName: String): NovelFetchJob? {
+        val jobsDir = File(context.cacheDir, JOB_DIR_NAME)
+        if (!jobsDir.exists()) {
+            return null
+        }
+        return jobsDir.listFiles()
+            ?.sortedByDescending { it.lastModified() }
+            ?.mapNotNull { dir ->
+                runCatching {
+                    val fetchManifest = File(dir, NovelFetchWorker.JOB_MANIFEST_FILE_NAME)
+                    val assemblyManifest = File(dir, MANIFEST_FILE_NAME)
+                    if (!fetchManifest.exists() || assemblyManifest.exists()) {
+                        null
+                    } else {
+                        NovelFetchJob.fromJson(JSONObject(fetchManifest.readText(Charsets.UTF_8)))
+                    }
+                }.getOrNull()
+            }
+            ?.firstOrNull { it.fileName == fileName }
+    }
+
+    private fun writeFetchJobManifest(fetchJob: NovelFetchJob) {
+        val jobDir = File(File(context.cacheDir, JOB_DIR_NAME), fetchJob.jobId).apply { mkdirs() }
+        File(jobDir, NovelFetchWorker.JOB_MANIFEST_FILE_NAME)
+            .writeText(fetchJob.toJson().toString(), Charsets.UTF_8)
     }
 
     /**
@@ -440,40 +600,16 @@ class NovelDownloadController(
         }
     }
 
-    /** Cancels the in-flight scan / fetch. The worker, once enqueued, finishes on its own. */
+    /**
+     * Stops this controller observing the download (dialog closed / scope
+     * cancelled). A background fetch worker, once enqueued, keeps running
+     * on its own — closing the dialog does NOT stop the download; that is
+     * the point of the background job. The notification's Hủy action is
+     * how the user stops it.
+     */
     fun cancel() {
         job?.cancel()
         _state.value = NovelDownloadState.Idle
-    }
-
-    private suspend fun fetchChapters(
-        chapters: List<NovelChapterInfo>,
-        chaptersDir: File,
-        fetched: MutableList<Pair<String, String>>,
-        missing: MutableList<Pair<String, String>>,
-    ) {
-        val tab = store.state.findTab(tabId ?: return)
-        val session = tab?.engineState?.engineSession ?: return
-        val total = chapters.size
-        chapters.forEachIndexed { index, chapter ->
-            _state.value = NovelDownloadState.Fetching(index, total)
-            val message = JSONObject()
-                .put("type", "yx.fetchChapter")
-                .put("url", chapter.url)
-            when (val result = request(session, message, CHAPTER_TIMEOUT_MS)) {
-                is BridgeResult.ChapterResult -> {
-                    val file = writeChapterFile(chaptersDir, index, result.text)
-                    fetched.add((result.title.ifEmpty { chapter.title }) to file.name)
-                }
-                is BridgeResult.Failure -> {
-                    missing.add(chapter.title to result.code)
-                    logger.debug("Chapter failed: ${chapter.url} (${result.code})")
-                }
-                else -> Unit
-            }
-            _state.value = NovelDownloadState.Fetching(index + 1, total)
-            delay(BETWEEN_CHAPTERS_MS)
-        }
     }
 
     /**
@@ -628,7 +764,10 @@ class NovelDownloadController(
         private const val CHAPTER_TIMEOUT_MS = 60_000L
         private const val RELOAD_WAIT_MS = 12_000L
         private const val PORT_POLL_MS = 500L
-        private const val BETWEEN_CHAPTERS_MS = 300L
         private const val WORK_POLL_MS = 1_000L
+
+        /** Per-job WorkManager tag: fetch + assembly workers of one download
+         * share it, so the notification's Hủy action cancels both at once. */
+        fun jobTag(jobId: String): String = "yx-novel-$jobId"
     }
 }

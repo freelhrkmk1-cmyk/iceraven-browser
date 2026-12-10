@@ -42,6 +42,12 @@
  *                          "yx.charTapEnabled", "yx.charTapDisabled", "yx.error",
  *                          "yx.scanProgress" (progress of a long scan; not a reply)
  *
+ * Chapter-text extraction lives in yx-extract.js (loaded before this file,
+ * manifest content_scripts js): the background page
+ * (yx-bridge-background.js) uses the same extraction, so a novel download
+ * can fetch chapters without any tab. The rules there are the single
+ * source of truth — do NOT duplicate selectors here.
+ *
  * The script stays inert until the native side talks to it: on connect it only
  * sends one tiny `yx.ready` hello (no DOM reads/writes, no network). The
  * tap-a-character click listener (Phase 2, see below) is installed only after
@@ -73,7 +79,7 @@
   /* button / duplicate fan-out). Fail-open: if the manifest cannot be  */
   /* read at all, run normally.                                          */
   /* ------------------------------------------------------------------ */
-  var EXPECTED_BRIDGE_VERSION = "1.0.2";
+  var EXPECTED_BRIDGE_VERSION = "1.0.3";
   try {
     var selfManifest = (typeof browser !== "undefined" && browser.runtime && browser.runtime.getManifest)
       ? browser.runtime.getManifest()
@@ -92,7 +98,6 @@
 
   var PORT_NAME = "yxNovel";
   var CHUNK_SIZE = 48 * 1024; // native port messages stay small; chapters are chunked.
-  var MAX_FOLLOW_PAGES = 10; // max "next page" hops inside one multi-page chapter.
 
   // True only in the top-level document. window.top is readable cross-origin
   // (the comparison itself never throws); an opaque-origin iframe still gets
@@ -311,55 +316,15 @@
     return false;
   }
 
-  /* ------------------------------------------------------------------ */
-  /* Per-site rules. Add a rule here when a site needs special handling. */
-  /* Each rule: host substring match, optional selectors.                */
-  /* ------------------------------------------------------------------ */
+  /* Chapter-text extraction (selectors, per-site rules, paywall check)
+   * lives in yx-extract.js (loaded before this file) — the background
+   * page uses the same code, so the rules must not be duplicated here. */
 
-  var SITE_RULES = [
-    // qidian.com — chapter list: #j-catalogWrap links; content: .read-content j_readContent
-    { host: "qidian.com", list: "#j-catalogWrap a, .volume-list a, .catalog-list a", content: ".read-content", title: "h1, .text-head h1" },
-    // jjwxc.net — content: #oneboolt / .noveltext
-    { host: "jjwxc.net", content: ".noveltext, #oneboolt", title: "h1" },
-    // 69shu / 69shuba
-    { host: "69shu", list: ".catalog a, #catalog a", content: ".txtnav, #content, .content", title: "h1" },
-    // biquge variants (biquge, bqg, biququ, etc.)
-    { host: "biqu", list: "#list a, .list-chapter a, #chapters a", content: "#content, .content, #chaptercontent", title: "h1" },
-    // uukanshu
-    { host: "uukanshu", list: "#chapterList a, .chapter-list a", content: "#content, .content", title: "h1" },
-    // truyenfull / truyenyy / Vietnamese novel sites
-    { host: "truyenfull", list: "#list-chapter a, .list-chapter a", content: "#chapter-c, .chapter-c", title: "h1, .chapter-title" },
-    { host: "truyenyy", list: ".list-chapter a", content: "#chapter-content, .chapter-content", title: "h1" },
-    // generic Chinese aggregators
-    { host: "xswang", list: "#list a", content: "#content", title: "h1" },
-  ];
-
-  function siteRule() {
-    var host = location.hostname || "";
-    for (var i = 0; i < SITE_RULES.length; i++) {
-      if (host.indexOf(SITE_RULES[i].host) !== -1) {
-        return SITE_RULES[i];
-      }
-    }
-    return null;
-  }
 
   var GENERIC_LIST_SELECTORS = [
     "#list a", ".list-chapter a", "#chapterList a", ".chapter-list a",
     "#catalog a", ".catalog a", ".volume-list a", ".directory a", "#directory a",
   ];
-  var GENERIC_CONTENT_SELECTORS = [
-    "#content", ".content", "#chaptercontent", "#chapter-content",
-    ".chapter-content", ".read-content", ".noveltext", "#chapter-c",
-    "article", ".article", "main",
-  ];
-  var REMOVE_SELECTORS = [
-    "script", "style", "noscript", "iframe", "ins",
-    ".ad", ".ads", "[class*=ad-]", "[id*=ad-]", "[class*=banner]", "[class*=recommend]",
-    ".hidden", "[style*='display: none']", "[style*='display:none']",
-    ".chapter-nav", ".page-nav", ".pagination",
-  ];
-
   /* ------------------------------------------------------------------ */
   /* Chapter-list scanning                                               */
   /* ------------------------------------------------------------------ */
@@ -1063,7 +1028,7 @@
 
   function handleScan(requestId) {
     try {
-      var rule = siteRule();
+      var rule = YXExtract.siteRuleFor(location.hostname);
       var selectors = rule && rule.list ? [rule.list] : GENERIC_LIST_SELECTORS;
       var tocUrl = findTocLink(document);
       var onPageChapters = collectLinksFrom(document, selectors);
@@ -1183,118 +1148,6 @@
     }
   }
 
-  /* ------------------------------------------------------------------ */
-  /* Chapter text extraction                                             */
-  /* ------------------------------------------------------------------ */
-
-  function looksPaywalled(doc) {
-    // textContent (not innerText): works on DOMParser docs too.
-    var bodyText = (doc.body ? doc.body.textContent || "" : "").slice(0, 2000);
-    return /请登录|請登錄|需要订阅|VIP章节|本章为付费章节|请先登录/i.test(bodyText);
-  }
-
-  function cleanContentNode(node) {
-    var clone = node.cloneNode(true);
-    REMOVE_SELECTORS.forEach(function (sel) {
-      var bad;
-      try {
-        bad = clone.querySelectorAll(sel);
-      } catch (e) {
-        return;
-      }
-      bad.forEach(function (el) {
-        el.remove();
-      });
-    });
-    return clone;
-  }
-
-  function nodeToText(node) {
-    // Turn <br> into newlines and block elements into paragraphs, then read text.
-    // Use the node's own document: fetched chapters are parsed docs, not this page.
-    var ownerDoc = node.ownerDocument || document;
-    var clone = cleanContentNode(node);
-    clone.querySelectorAll("br").forEach(function (br) {
-      br.replaceWith(ownerDoc.createTextNode("\n"));
-    });
-    var parts = [];
-    var walker = ownerDoc.createTreeWalker(clone, NodeFilter.SHOW_ELEMENT, null);
-    var blocks = [];
-    var current = walker.currentNode;
-    while (current) {
-      var tag = current.tagName;
-      if (tag === "P" || tag === "DIV" || tag === "H1" || tag === "H2" || tag === "H3" || tag === "LI") {
-        blocks.push(current);
-      }
-      current = walker.nextNode();
-    }
-    // Keep only leaf blocks: an outer <div> holding <p>s would duplicate their text.
-    var leafBlocks = blocks.filter(function (b) {
-      return !b.querySelector("p, div, h1, h2, h3, li");
-    });
-    if (leafBlocks.length > 0) {
-      leafBlocks.forEach(function (b) {
-        var t = (b.textContent || "").replace(/[ \t]+/g, " ").trim();
-        if (t) {
-          parts.push(t);
-        }
-      });
-    } else {
-      var t = (clone.textContent || "").replace(/[ \t]+/g, " ").trim();
-      if (t) {
-        parts.push(t);
-      }
-    }
-    return parts.join("\n\n");
-  }
-
-  function extractFromDocument(doc) {
-    if (looksPaywalled(doc)) {
-      return { paywalled: true, text: "", title: "" };
-    }
-    var rule = siteRule();
-    var selectors = rule && rule.content ? [rule.content] : GENERIC_CONTENT_SELECTORS;
-    var best = null;
-    var bestLen = 0;
-    selectors.forEach(function (sel) {
-      var nodes;
-      try {
-        nodes = doc.querySelectorAll(sel);
-      } catch (e) {
-        return;
-      }
-      nodes.forEach(function (n) {
-        var len = (n.textContent || "").length;
-        if (len > bestLen) {
-          bestLen = len;
-          best = n;
-        }
-      });
-    });
-    if (!best) {
-      // Last resort: the whole body minus obvious chrome.
-      best = doc.body;
-    }
-    var title = "";
-    var titleSelectors = (rule && rule.title) || "h1";
-    var titleEl = doc.querySelector(titleSelectors);
-    if (titleEl) {
-      title = textOf(titleEl);
-    }
-    return { paywalled: false, text: nodeToText(best), title: title };
-  }
-
-  function nextPageUrl(doc) {
-    var links = doc.querySelectorAll("a[href]");
-    for (var i = 0; i < links.length; i++) {
-      var t = textOf(links[i]);
-      if (/^下一页|下一頁|next/i.test(t)) {
-        return absoluteUrl(links[i].getAttribute("href") || "");
-      }
-    }
-    return null;
-  }
-
   function sendChapter(requestId, title, text) {
     var total = Math.max(1, Math.ceil(text.length / CHUNK_SIZE));
     for (var i = 0; i < total; i++) {
@@ -1310,53 +1163,16 @@
   }
 
   function handleFetchChapter(requestId, url) {
-    if (!isHttpUrl(url)) {
-      fail(requestId, "bad_url", "Not an http(s) chapter URL: " + url);
+    // Fetching + extraction live in yx-extract.js (shared with the
+    // background page, which fetches chapters without any tab). This
+    // handler only validates the URL and streams the result back.
+    if (typeof YXExtract === "undefined" || !YXExtract.fetchChapterText) {
+      fail(requestId, "fetch_failed", "Chapter extractor not loaded");
       return;
     }
-    var fullText = "";
-    var chapterTitle = "";
-    var hops = 0;
-    var currentUrl = url;
-
-    function fetchOne(pageUrl) {
-      return fetch(pageUrl, { credentials: "include" })
-        .then(function (resp) {
-          if (resp.status === 401 || resp.status === 403) {
-            throw { code: "login_required", message: "HTTP " + resp.status };
-          }
-          if (!resp.ok) {
-            throw { code: "http_error", message: "HTTP " + resp.status };
-          }
-          return resp.text();
-        })
-        .then(function (html) {
-          var doc = new DOMParser().parseFromString(html, "text/html");
-          var extracted = extractFromDocument(doc);
-          if (extracted.paywalled) {
-            throw { code: "login_required", message: "Paywalled / login-required chapter" };
-          }
-          if (!chapterTitle && extracted.title) {
-            chapterTitle = extracted.title;
-          }
-          if (extracted.text) {
-            fullText += (fullText ? "\n\n" : "") + extracted.text;
-          }
-          var next = nextPageUrl(doc);
-          if (next && next !== pageUrl && hops < MAX_FOLLOW_PAGES) {
-            hops++;
-            return fetchOne(next);
-          }
-        });
-    }
-
-    fetchOne(currentUrl)
-      .then(function () {
-        if (!fullText.trim()) {
-          fail(requestId, "empty_chapter", "No readable text in chapter: " + url);
-          return;
-        }
-        sendChapter(requestId, chapterTitle, fullText);
+    YXExtract.fetchChapterText(url, fetch)
+      .then(function (result) {
+        sendChapter(requestId, result.title, result.text);
       })
       .catch(function (e) {
         if (e && e.code) {
@@ -1369,7 +1185,7 @@
 
   function handleExtractCurrent(requestId) {
     try {
-      var extracted = extractFromDocument(document);
+      var extracted = YXExtract.extractFromDocument(document, location.hostname);
       if (extracted.paywalled) {
         fail(requestId, "login_required", "Paywalled / login-required chapter");
         return;

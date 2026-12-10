@@ -82,7 +82,14 @@ class NovelDownloadWorker(
                     .build(),
             )
         } finally {
-            deleteJobDir(jobId)
+            // Only delete temp files when the work actually finished (success
+            // or final failure). When WorkManager stopped us (cancelled by the
+            // user mid-assembly), the job dir must survive: it is the resume
+            // state (chapter files + fetch manifest), and deleting it would
+            // force a full re-download. Same pattern as MediaDownloadWorker.
+            if (!isStopped) {
+                deleteJobDir(jobId)
+            }
         }
     }
 

@@ -76,3 +76,83 @@ data class NovelJobManifest(
     /** Chapters that could not be fetched: (chapter title, reason code from the bridge). */
     val missing: List<Pair<String, String>>,
 )
+
+/**
+ * Job file written by [NovelDownloadController] BEFORE fetching starts and read by
+ * [NovelFetchWorker]. It is the whole contract between the dialog and the background
+ * job: the novel, the chapters to fetch (in site order, for the scope the user
+ * picked), and the output file name.
+ *
+ * Resume: the worker writes one chapter file per fetched chapter
+ * (`chapters/<index>.txt`, `%04d.txt`, written atomically via temp + rename) and
+ * never deletes them until the assembly worker finishes. A chapter file therefore
+ * means "this chapter is done": if the worker is killed and re-enqueued — same
+ * job id, same manifest — it skips every chapter whose file already exists and
+ * only fetches the rest. A failed chapter leaves no file, so it is re-attempted
+ * on resume (and recorded as missing again if it still fails). No separate
+ * progress file is needed: the job dir IS the progress.
+ *
+ * The file lives in the job dir (`cacheDir/novel/<jobId>/job-manifest.json`).
+ * The final `manifest.json` (read by [NovelDownloadWorker]) is written by the
+ * fetch worker only after every chapter has either been fetched or recorded
+ * as missing.
+ */
+data class NovelFetchJob(
+    val jobId: String,
+    val novelTitle: String,
+    val sourceUrl: String,
+    val fileName: String,
+    /** Chapters to fetch, in site order: (chapter title, chapter URL). */
+    val chapters: List<NovelChapterInfo>,
+) {
+    fun toJson(): org.json.JSONObject {
+        return org.json.JSONObject()
+            .put("jobId", jobId)
+            .put("title", novelTitle)
+            .put("sourceUrl", sourceUrl)
+            .put("fileName", fileName)
+            .put(
+                "chapters",
+                org.json.JSONArray().apply {
+                    chapters.forEach { chapter ->
+                        put(
+                            org.json.JSONObject()
+                                .put("title", chapter.title)
+                                .put("url", chapter.url),
+                        )
+                    }
+                },
+            )
+    }
+
+    companion object {
+        fun fromJson(json: org.json.JSONObject): NovelFetchJob? {
+            return try {
+                val chapters = ArrayList<NovelChapterInfo>()
+                json.optJSONArray("chapters")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val item = array.optJSONObject(i) ?: continue
+                        val url = item.optString("url", "")
+                        if (url.isNotEmpty()) {
+                            chapters.add(
+                                NovelChapterInfo(
+                                    title = item.optString("title", ""),
+                                    url = url,
+                                ),
+                            )
+                        }
+                    }
+                }
+                NovelFetchJob(
+                    jobId = json.optString("jobId", ""),
+                    novelTitle = json.optString("title", ""),
+                    sourceUrl = json.optString("sourceUrl", ""),
+                    fileName = json.optString("fileName", ""),
+                    chapters = chapters,
+                ).takeIf { it.jobId.isNotEmpty() && it.fileName.isNotEmpty() }
+            } catch (e: Exception) {
+                null
+            }
+        }
+    }
+}

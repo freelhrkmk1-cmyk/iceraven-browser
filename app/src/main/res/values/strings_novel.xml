@@ -20,7 +20,13 @@
     <string name="novel_download_status_scan_ready">Tìm thấy %1$d chương</string>
     <string name="novel_download_status_scan_empty">Không tìm thấy danh sách chương ở trang này. Hãy mở trang mục lục rồi thử lại.</string>
     <string name="novel_download_status_fetching">Đang tải chương %1$d/%2$d…</string>
+    <!-- Shown under the fetching line: the download runs in the background
+         (foreground-service worker), so closing the dialog or the app does
+         not stop it; the notification shows progress and offers Hủy. -->
+    <string name="novel_download_status_fetching_background">Đang tải nền — tắt app vẫn tải tiếp, xong sẽ báo.</string>
     <string name="novel_download_status_assembling">Đang ghép file TXT…</string>
+    <string name="novel_download_cancelled">Đã hủy tải truyện. Các chương đã tải vẫn còn, mở lại để tải tiếp.</string>
+    <string name="novel_download_error_bg_bridge">Không kết nối được cầu nối nền, hãy mở lại truyện rồi thử lại.</string>
     <string name="novel_download_status_done">Đã lưu: %1$s</string>
     <string name="novel_download_status_done_missing">Đã lưu: %1$s (thiếu %2$d chương)</string>
     <!-- Done with a verified file size, e.g. "Đã lưu: Truyen.txt (1,2 MB)". -->
@@ -62,4 +68,9 @@
     <string name="novel_download_notification_channel">Tải truyện</string>
     <string name="novel_download_notification_done">Đã tải xong truyện: %1$s</string>
     <string name="novel_download_notification_failed">Tải truyện thất bại: %1$s</string>
+    <!-- Foreground-service notification of the background fetch worker. -->
+    <string name="novel_download_notification_downloading">Đang tải truyện: %1$s</string>
+    <string name="novel_download_notification_progress">Đã tải %1$d/%2$d chương</string>
+    <string name="novel_download_notification_cancel">Hủy tải</string>
+    <string name="novel_download_notification_paused">Tải truyện tạm dừng: %1$s</string>
 </resources>
