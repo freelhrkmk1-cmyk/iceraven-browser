@@ -7,6 +7,7 @@ package org.mozilla.fenix.novel
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.ServiceInfo
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -519,7 +520,18 @@ class NovelFetchWorker(
             .build()
         // ForegroundInfo rejects notification id 0; a hash can be 0.
         val notificationId = job.jobId.hashCode().let { if (it == 0) 1 else it }
-        return ForegroundInfo(notificationId, notification)
+        // The 2-arg ForegroundInfo carries type NONE: Android 14+ with
+        // targetSdk 34+ REFUSES to start a foreground service with type
+        // none (InvalidForegroundServiceTypeException — the app crashed on
+        // "Bắt đầu tải", YX-crash.log 2026-12-10 18:26:08). These workers
+        // download files, so the type is DATA_SYNC (WorkManager 2.12.0's
+        // SystemForegroundService declares no type of its own — the app
+        // manifest overrides it to dataSync; see AndroidManifest.xml).
+        return ForegroundInfo(
+            notificationId,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
     }
 
     private fun notifyPaused(fileName: String, message: String) {

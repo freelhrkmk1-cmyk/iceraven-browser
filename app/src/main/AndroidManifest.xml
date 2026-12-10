@@ -48,6 +48,14 @@
     <!-- Needed to post notifications on devices with Android 13 and later-->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Foreground services used by the YX download workers (NovelFetchWorker,
+    MediaDownloadWorker): Android 14+ with targetSdk 34+ forbids starting a
+    foreground service with type none, and a DATA_SYNC service needs its
+    permission. Without these the app crashed on "Bắt đầu tải"
+    (InvalidForegroundServiceTypeException, YX-crash.log 2026-12-10 18:26:08). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+
     <!-- Needed for uploading media files on devices with Android 13 and later. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
@@ -787,6 +795,18 @@
             android:name=".downloads.DownloadService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
+
+        <!-- WorkManager's SystemForegroundService declares NO
+        foregroundServiceType of its own (work-runtime 2.12.0), so a worker
+        that setForeground()s with type DATA_SYNC would still start the
+        service with type none — Android 14+ refuses that (see the
+        FOREGROUND_SERVICE permissions above). Declare the type here; the
+        manifest merger applies it to the library's service record. -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false"
+            tools:node="merge" />
 
         <receiver
             android:name="org.mozilla.gecko.search.SearchWidgetProvider"

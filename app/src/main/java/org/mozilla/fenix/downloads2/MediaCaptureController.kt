@@ -139,8 +139,10 @@ class MediaCaptureController(
             // 2026-12-10). Drop those here so the scan honestly reports no
             // media (the dialog's empty state) instead of a dead item.
             // Blob items on hard hosts stay: yt-dlp extracts the page for them.
+            // Image / tracking-pixel URLs are dropped too (see isJunkMediaUrl):
+            // a .gif must never appear as a stream, whichever frame reported it.
             val downloadable = itemsByKey.values.filter { item ->
-                !(item.isBlob && !isHardHost(pageUrl))
+                !isJunkMediaUrl(item.url) && !(item.isBlob && !isHardHost(pageUrl))
             }
             // yanhh3d.you (2026-12-10): the merged list can hold BOTH the
             // top frame's bare `.m3u8` URL (dead — the CDN answers it with
@@ -798,5 +800,21 @@ class MediaCaptureController(
 
         private val VIDEO_EXTENSIONS = listOf("mp4", "m4v", "webm", "mkv", "mov", "avi", "flv")
         private val AUDIO_EXTENSIONS = listOf("mp3", "m4a", "flac", "wav", "ogg", "opus", "aac")
+
+        /**
+         * Image extensions: never a downloadable video item. Safety net for
+         * the content-script junk filter (yanhh3d.you, 2026-12-10: JWPlayer's
+         * ping.gif telemetry URL was once listed as a stream because it
+         * carries the playing manifest URL in a query parameter). The path
+         * (before ?query / #fragment) decides — a manifest URL with an
+         * image-looking query string stays valid.
+         */
+        private val IMAGE_EXTENSIONS = Regex("\\.(gif|png|jpe?g|webp|svg|ico|bmp|avif)$", RegexOption.IGNORE_CASE)
+
+        /** True when [url] points at an image / tracking pixel rather than media. */
+        private fun isJunkMediaUrl(url: String): Boolean {
+            val path = url.substringBefore('?').substringBefore('#')
+            return IMAGE_EXTENSIONS.containsMatchIn(path)
+        }
     }
 }

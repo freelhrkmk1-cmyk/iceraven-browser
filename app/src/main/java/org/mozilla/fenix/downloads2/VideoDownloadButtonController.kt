@@ -145,9 +145,20 @@ class VideoDownloadButtonController(
         if (url.isEmpty()) {
             return
         }
-        val session = port.engineSession ?: return
-        val tabId = (store.state.tabs + store.state.customTabs)
-            .find { it.engineState.engineSession == session }?.id ?: return
+        // The tap comes from a content-script port — usually the player
+        // iframe's port, whose engine session is the tab's session. But a
+        // port from a subframe (or a session recreated after a crash /
+        // restore) may not resolve to any tab: silently dropping the tap is
+        // the "nút tải ở ngoài bấm không được" failure (yanhh3d.you,
+        // 2026-12-10). Fall back to the selected tab — the pill is only ever
+        // visible on the tab the user is looking at.
+        val tabId = port.engineSession?.let { session ->
+            (store.state.tabs + store.state.customTabs)
+                .find { it.engineState.engineSession == session }?.id
+        } ?: store.state.selectedTabId
+        if (tabId == null) {
+            return
+        }
         onVideoDownloadTap(tabId, url, payload.optString("title", ""))
     }
 

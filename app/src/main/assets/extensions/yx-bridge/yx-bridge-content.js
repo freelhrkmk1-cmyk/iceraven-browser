@@ -183,7 +183,30 @@
 
   function onForwardedMessage(event) {
     var data = event && event.data;
-    if (!data || data.yxBridgeForward !== true || typeof data.type !== "string") {
+    if (!data) {
+      return;
+    }
+    // Pill-tap relay (see onVideoButtonTap): a child frame whose own port
+    // is dead hands its tap upward. The top frame posts it on its own
+    // port; a middle frame passes it further up. One direction only
+    // (child -> parent), so it cannot loop; the native dialog guard drops
+    // a duplicate if the direct tap already got through.
+    if (data.yxVideoTapRelay === true && typeof data.url === "string") {
+      if (IS_TOP) {
+        if (!port) {
+          connect();
+        }
+        post({ type: "yx.videoDownloadTap", url: data.url, title: data.title || "" });
+      } else if (window.parent && window.parent !== window) {
+        try {
+          window.parent.postMessage(data, "*");
+        } catch (e) {
+          /* ignore */
+        }
+      }
+      return;
+    }
+    if (data.yxBridgeForward !== true || typeof data.type !== "string") {
       return;
     }
     dispatchRequest(data);
@@ -200,6 +223,21 @@
       port = null;
       return;
     }
+    try {
+      // A port the native side drops (session re-registered, extension
+      // re-installed, tab restored after a crash) must not stay a non-null
+      // dead object: post() would then throw on every tap and the pill
+      // would silently stop working until the next navigation. Null it on
+      // disconnect so the next send reconnects first (floating pill tap
+      // dead on yanhh3d.you, 2026-12-10).
+      if (port.onDisconnect && typeof port.onDisconnect.addListener === "function") {
+        port.onDisconnect.addListener(function () {
+          port = null;
+        });
+      }
+    } catch (e) {
+      /* a runtime without onDisconnect still works: post() detects a dead port. */
+    }
     port.onMessage.addListener(onNativeMessage);
     // Hello: tells the native side this page has a live bridge port, so it can
     // enable page features (currently: tap-a-character). Tiny on purpose —
@@ -208,13 +246,19 @@
     post({ type: "yx.ready" });
   }
 
+  // Returns true when the message was handed to a live port. A dead port
+  // (native side dropped it) makes postMessage throw: null the port so the
+  // next send reconnects instead of failing silently forever.
   function post(message) {
-    if (port) {
-      try {
-        port.postMessage(message);
-      } catch (e) {
-        /* port is gone (page navigating away); nothing to do. */
-      }
+    if (!port) {
+      return false;
+    }
+    try {
+      port.postMessage(message);
+      return true;
+    } catch (e) {
+      port = null;
+      return false;
     }
   }
 
@@ -1273,6 +1317,43 @@
   // A manifest URL found anywhere in a page string (player config, data
   // attribute, JSON blob). Deliberately NOT global, so exec() is stateless.
   var MANIFEST_URL_PATTERN = /https?:\/\/[^\s"'\\<>]+\.(?:m3u8|mpd)(?:[?#][^\s"'\\<>]*)?/i;
+  var MANIFEST_URL_PATTERN_G = /https?:\/\/[^\s"'\\<>]+\.(?:m3u8|mpd)(?:[?#][^\s"'\\<>]*)?/gi;
+
+  // Image / tracking-pixel extensions: never a video stream, even when the
+  // URL carries a manifest-looking query parameter (yanhh3d.you, 2026-12-10:
+  // JWPlayer's ping.gif telemetry URL carries the playing page URL — the
+  // bare .m3u8 — in a query parameter, so the manifest pattern matched the
+  // whole tracking-pixel URL and the dialog listed it as a stream).
+  var IMAGE_EXTENSIONS = /\.(gif|png|jpe?g|webp|svg|ico|bmp|avif)([?#]|$)/i;
+
+  // True when `url` is a real manifest URL: the .m3u8/.mpd extension sits
+  // in the PATH (before any ?query / #fragment), optionally followed by a
+  // further path segment (".../playlist.m3u8/stream"), and the path is not
+  // an image/tracking pixel. A URL whose extension only appears inside a
+  // query parameter (".../ping.gif?pu=https%3A%2F%2F...%2F...m3u8") is NOT
+  // a manifest, however the pattern matched it.
+  function isManifestUrl(url) {
+    if (!url || typeof url !== "string") {
+      return false;
+    }
+    var path = url.split(/[?#]/, 1)[0];
+    if (IMAGE_EXTENSIONS.test(path)) {
+      return false;
+    }
+    return /\.(m3u8|mpd)(\/|$)/i.test(path);
+  }
+
+  // True when `url` points at an image or tracking pixel rather than media:
+  // the PATH (before ?/#) ends with an image extension. Used as a choke
+  // point in add() so a .gif can never be listed as a stream, whichever
+  // scan path produced it.
+  function isJunkMediaUrl(url) {
+    if (!url || typeof url !== "string") {
+      return false;
+    }
+    var path = url.split(/[?#]/, 1)[0];
+    return IMAGE_EXTENSIONS.test(path);
+  }
 
   // Some CDNs serve the master playlist at ".../playlist.m3u8/stream"
   // (yanhh3d.you, 2026-12-10: the bare .m3u8 returns the HTML player
@@ -1293,6 +1374,12 @@
   // text, performance entry name). Prefers a clean whole-string URL,
   // falls back to the first manifest-URL pattern match (with its trailing
   // path kept, see extendManifestUrl). Returns null when nothing fits.
+  // Every candidate is validated with isManifestUrl: the extension must be
+  // in the URL's path, not merely inside a query parameter (a tracking
+  // pixel carrying "...m3u8" in ?pu=... is not a manifest — yanhh3d.you,
+  // 2026-12-10). When the first pattern match is invalid, later matches
+  // in the same string are tried (a script block can hold both a ping URL
+  // and the real manifest).
   function manifestUrlFromString(value) {
     if (!value) {
       return null;
@@ -1302,13 +1389,17 @@
     // lenient URL parser would otherwise "resolve" it into garbage).
     if (/^[^\s"'\\<>{}]+$/.test(value) && MANIFEST_EXTENSIONS.test(value)) {
       var abs = absoluteUrl(value);
-      if (abs) {
+      if (abs && isManifestUrl(abs)) {
         return abs;
       }
     }
-    var m = MANIFEST_URL_PATTERN.exec(value);
-    if (m) {
-      return extendManifestUrl(value, m);
+    MANIFEST_URL_PATTERN_G.lastIndex = 0;
+    var m;
+    while ((m = MANIFEST_URL_PATTERN_G.exec(value)) !== null) {
+      var candidate = extendManifestUrl(value, m);
+      if (isManifestUrl(candidate)) {
+        return candidate;
+      }
     }
     return null;
   }
@@ -1493,6 +1584,9 @@
         if (url.indexOf("data:") === 0) {
           return; // inline data: URLs are not downloadable files.
         }
+        if (!isBlob && isJunkMediaUrl(url)) {
+          return; // image / tracking pixel (e.g. JWPlayer ping.gif) is never a stream.
+        }
         var key = kind + "|" + url;
         if (seen[key]) {
           return;
@@ -1607,6 +1701,20 @@
           add("file", href, textOf(a), null);
         }
       });
+
+      // Last resort when nothing above found anything (a playing video
+      // whose manifest is not in the DOM at scan time): the manifest the
+      // player fetched is either still in the ResourceTiming timeline or
+      // was captured by the PerformanceObserver when it first appeared
+      // (see installManifestCapture) — either way findManifestUrlInPerformance
+      // returns it. This is what makes a scan succeed on a page where the
+      // video is already playing but the DOM scan came up empty.
+      if (items.length === 0) {
+        var perfManifest = findManifestUrlInPerformance();
+        if (perfManifest) {
+          add("manifest", perfManifest, "", null);
+        }
+      }
 
       post({
         type: "yx.mediaResult",
@@ -2043,7 +2151,27 @@
     } catch (e) {
       title = "";
     }
-    post({ type: "yx.videoDownloadTap", url: src, title: title });
+    // The tap must reach the native side even when this frame's port died
+    // (native side dropped it, session re-registered, tab restored after
+    // a crash): reconnect once and retry; if that still fails, hand the
+    // tap to the top frame, whose port may still be alive. A tap that
+    // silently goes nowhere is the "nút tải ở ngoài bấm không được"
+    // failure (yanhh3d.you, 2026-12-10) — every path here is tried before
+    // giving up.
+    var tap = { type: "yx.videoDownloadTap", url: src, title: title };
+    if (!port) {
+      connect();
+    }
+    if (!post(tap)) {
+      connect();
+      if (!post(tap) && !IS_TOP) {
+        try {
+          window.parent.postMessage({ yxVideoTapRelay: true, url: src, title: title }, "*");
+        } catch (e) {
+          /* nowhere left to send it */
+        }
+      }
+    }
   }
 
   function refreshVideoButton() {
