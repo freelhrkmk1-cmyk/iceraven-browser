@@ -56,14 +56,16 @@ class TxtEpubWorker(
                 input.use { stream ->
                     val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        outputUri = insertEpub("$baseName.epub") ?: error("không tạo được file EPUB")
-                        val out = applicationContext.contentResolver.openOutputStream(outputUri!!)
+                        val uri = insertEpub("$baseName.epub") ?: error("không tạo được file EPUB")
+                        outputUri = uri
+                        val out = applicationContext.contentResolver.openOutputStream(uri)
                             ?: error("không ghi được file EPUB")
                         out.use { convert(reader, it, baseName, sourceName) }
                     } else {
-                        legacyFile = uniqueLegacyFile(baseName)
-                        outputUri = Uri.fromFile(legacyFile!!)
-                        FileOutputStream(legacyFile!!).use { convert(reader, it, baseName, sourceName) }
+                        val file = uniqueLegacyFile(baseName)
+                        legacyFile = file
+                        outputUri = Uri.fromFile(file)
+                        FileOutputStream(file).use { convert(reader, it, baseName, sourceName) }
                     }
                 }
             }
