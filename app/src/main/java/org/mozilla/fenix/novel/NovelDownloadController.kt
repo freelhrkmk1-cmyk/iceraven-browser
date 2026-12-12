@@ -103,6 +103,7 @@ class NovelDownloadController(
     private var pendingResult: CompletableDeferred<BridgeResult>? = null
     private var pendingChunks: Array<String?>? = null
     private var pendingChunkTotal: Int = 0
+    @Volatile private var pendingActivityAt: Long = 0L
 
     private val messageHandler = object : YxContentMessageHandler() {
         override fun onYxMessage(type: String, payload: JSONObject, port: Port) {
@@ -110,6 +111,7 @@ class NovelDownloadController(
             if (requestId.isEmpty() || requestId != pendingRequestId) {
                 return
             }
+            pendingActivityAt = System.currentTimeMillis()
             when (type) {
                 "yx.scanProgress" -> {
                     // Progress of a long JS-paginated scan (not a reply):
@@ -627,15 +629,24 @@ class NovelDownloadController(
         pendingRequestId = requestId
         pendingResult = deferred
         pendingChunks = null
+        pendingActivityAt = System.currentTimeMillis()
         if (!bridge.sendContentMessage(message, session)) {
             pendingRequestId = null
             pendingResult = null
             return BridgeResult.Failure(CODE_NO_PORT, "no port connected")
         }
         return try {
-            withTimeout(timeoutMs) { deferred.await() }
-        } catch (e: TimeoutCancellationException) {
-            BridgeResult.Failure(CODE_TIMEOUT, "timed out after ${timeoutMs}ms")
+            // Inactivity timeout, not a fixed total: yx.scanProgress (and any
+            // other reply for this request) proves a slow 61-page scan is
+            // still working. A fixed 60 s total timed out, reloaded the tab,
+            // and hit the already-overloaded site again.
+            while (!deferred.isCompleted) {
+                if (System.currentTimeMillis() - pendingActivityAt > timeoutMs) {
+                    return BridgeResult.Failure(CODE_TIMEOUT, "no bridge activity for ${timeoutMs}ms")
+                }
+                delay(PORT_POLL_MS)
+            }
+            deferred.await()
         } finally {
             if (pendingRequestId == requestId) {
                 pendingRequestId = null
@@ -756,11 +767,11 @@ class NovelDownloadController(
         private const val CODE_TIMEOUT = "timeout"
 
         private const val INSTALL_TIMEOUT_MS = 15_000L
-        // 60 s: a paginated scan of a thousand-chapter novel walks every TOC
+        // 180 s without bridge activity: a paginated scan of a thousand-chapter novel walks every TOC
         // page (parallel batches) before answering — 20 s was too tight for
         // 4000+ chapter novels (MeTruyenChu, 2026-12-10). The dialog shows
         // "Đang quét…" meanwhile; correctness of the total matters more.
-        private const val SCAN_TIMEOUT_MS = 60_000L
+        private const val SCAN_TIMEOUT_MS = 180_000L
         private const val CHAPTER_TIMEOUT_MS = 60_000L
         private const val RELOAD_WAIT_MS = 12_000L
         private const val PORT_POLL_MS = 500L

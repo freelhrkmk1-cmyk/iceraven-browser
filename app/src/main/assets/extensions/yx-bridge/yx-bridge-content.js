@@ -79,7 +79,7 @@
   /* button / duplicate fan-out). Fail-open: if the manifest cannot be  */
   /* read at all, run normally.                                          */
   /* ------------------------------------------------------------------ */
-  var EXPECTED_BRIDGE_VERSION = "1.0.3";
+  var EXPECTED_BRIDGE_VERSION = "1.0.4";
   try {
     var selfManifest = (typeof browser !== "undefined" && browser.runtime && browser.runtime.getManifest)
       ? browser.runtime.getManifest()
@@ -364,6 +364,11 @@
     if (!title || !href || href.charAt(0) === "#" || /^javascript:/i.test(href)) {
       return false;
     }
+    // Recommendation cards often say only "659 chương" (a count, not a
+    // chapter), and prev/next labels are navigation. Accepting either made
+    // MeTruyenChu's 8 suggested novels look like an 8-chapter novel.
+    if (/^\d[\d.,]*\s*(chương|chuong|chapters?)$/i.test(title)) return false;
+    if (/^(《|«|‹|<|\s)*(chương trước|chương tiếp|chương sau|previous chapter|next chapter)(》|»|›|>|\s)*$/i.test(title)) return false;
     // Chapter links usually read like "第123章 ...", "Chương 123 ...", "Chapter 12".
     if (/第\s*\d+\s*[章節节回]/.test(title)) return true;
     if (/^\s*(chương|chuong)\s*\d+/i.test(title)) return true;
@@ -379,7 +384,7 @@
 
 
   var GENERIC_LIST_SELECTORS = [
-    "#list a", ".list-chapter a", "#chapterList a", ".chapter-list a",
+    "#list a", ".list-chapter a", "#chapterList a", "#chapter-list a", ".chapter-list a",
     "#catalog a", ".catalog a", ".volume-list a", ".directory a", "#directory a",
   ];
   /* ------------------------------------------------------------------ */
@@ -474,12 +479,36 @@
   var TOC_FETCH_BATCH = 6; // parallel TOC page fetches per batch (keeps a
   // 100-page TOC inside the native scan timeout).
 
+  function httpError(status) {
+    var e = new Error("HTTP " + status);
+    e.status = status;
+    return e;
+  }
+
+  // Retry transient failures only (network, 429, 5xx). MeTruyenChu was
+  // intermittently returning ASP.NET 500s on 2026-12-12; a single one must
+  // not turn a 6,104-chapter scan into the chapter page's recommendations.
+  function withScanRetry(factory, attempts) {
+    attempts = attempts || 3;
+    function attempt(n) {
+      return Promise.resolve().then(factory).catch(function (e) {
+        var status = e && e.status;
+        var transient = !status || status === 429 || status >= 500;
+        if (!transient || n >= attempts) throw e;
+        return new Promise(function (resolve) {
+          setTimeout(resolve, n === 1 ? 500 : 1500);
+        }).then(function () { return attempt(n + 1); });
+      });
+    }
+    return attempt(1);
+  }
+
   // Fetch a page and parse it into a document. Rejects on HTTP error.
   function fetchDocument(url) {
     return fetch(url, { credentials: "include" })
       .then(function (resp) {
         if (!resp.ok) {
-          throw new Error("HTTP " + resp.status);
+          throw httpError(resp.status);
         }
         return resp.text();
       })
@@ -497,7 +526,7 @@
     return fetch(url, { credentials: "include" })
       .then(function (resp) {
         if (!resp.ok) {
-          throw new Error("HTTP " + resp.status);
+          throw httpError(resp.status);
         }
         return resp.text();
       })
@@ -518,11 +547,57 @@
   // Chapter links in one document (fetched or live). `baseUrl` is the
   // document's own URL, so relative links resolve against it.
   function collectChaptersFromDoc(doc, selectors, baseUrl) {
-    var chapters = collectLinksFrom(doc, selectors, baseUrl);
-    if (chapters.length === 0) {
-      chapters = collectLinksHeuristic(doc, baseUrl);
+    var selected = collectLinksFrom(doc, selectors, baseUrl);
+    var heuristic = collectLinksHeuristic(doc, baseUrl);
+    // A small "latest chapters" box can match a generic selector while the
+    // real list uses an unknown container. Do not let the first non-zero
+    // candidate win automatically; require a clearly larger cluster before
+    // overriding an explicit selector, to limit recommendation junk.
+    if (selected.length === 0 ||
+        (selected.length < 20 && heuristic.length >= Math.max(10, selected.length * 2))) {
+      return heuristic;
     }
-    return chapters;
+    return selected;
+  }
+
+  // WordPress multipage novels (verified structurally on doctruyen14.biz,
+  // 2026-12-12) put the complete list in select.chapter-jump options, not
+  // anchors: data-url-tpl contains a page token, data-url-page1 is chapter 1.
+  // Archive pagination uses a different class and is deliberately excluded.
+  function collectChapterJumpSelect(doc, baseUrl) {
+    var selects = doc.querySelectorAll("select");
+    for (var i = 0; i < selects.length; i++) {
+      var sel = selects[i];
+      var classes = (" " + (sel.className || "") + " ");
+      if (classes.indexOf(" chapter-jump ") === -1) continue;
+      var tpl = sel.getAttribute("data-url-tpl") || "";
+      var token = sel.getAttribute("data-page-token") || "999999";
+      var page1 = sel.getAttribute("data-url-page1") || "";
+      if (!tpl || !token || tpl.indexOf(token) === -1) continue;
+      var origin;
+      try { origin = new URL(baseUrl).origin; } catch (e) { continue; }
+      var byNumber = {};
+      var options = sel.querySelectorAll("option");
+      options.forEach(function (opt) {
+        var raw = opt.getAttribute("value") || "";
+        if (!/^\d+$/.test(raw)) return;
+        var n = parseInt(raw, 10);
+        if (n < 1 || byNumber[n]) return;
+        var built = n === 1 && page1 ? page1 : tpl.split(token).join(String(n));
+        var url = absoluteUrl(built, baseUrl);
+        if (!isHttpUrl(url)) return;
+        try { if (new URL(url).origin !== origin) return; } catch (e) { return; }
+        var label = textOf(opt);
+        byNumber[n] = {
+          title: /^ch\.?\s*\d+\s*\/\s*\d+$/i.test(label) || !label ? "Chương " + n : label,
+          url: url,
+        };
+      });
+      var chapters = Object.keys(byNumber).map(Number).sort(function (a,b) { return a-b; })
+        .map(function (n) { return byNumber[n]; });
+      if (chapters.length >= 2) return chapters;
+    }
+    return [];
   }
 
   // "Next page" link inside a TOC document: rel=next, or a link whose whole
@@ -664,6 +739,7 @@
   function findJsPagination(doc, docUrl) {
     var fnName = null;
     var bookId = null;
+    var onclickPages = [];
     var links = doc.querySelectorAll("a[href]");
     for (var i = 0; i < links.length; i++) {
       var onclick = "";
@@ -674,9 +750,8 @@
       }
       var m = /([A-Za-z_$][\w$]*)\(\s*(\d+)\s*,\s*(\d+)\s*\)/.exec(onclick);
       if (m) {
-        fnName = m[1];
-        bookId = m[2];
-        break;
+        if (!fnName) { fnName = m[1]; bookId = m[2]; }
+        if (m[1] === fnName && m[2] === bookId) onclickPages.push(parseInt(m[3], 10));
       }
     }
     if (!fnName || !bookId) {
@@ -724,6 +799,10 @@
         return origin + prefix + bookId + middle + String(n);
       },
       totalChapters: parseTotalChapters(doc),
+      // The site's own "last page" onclick is authoritative. MeTruyenChu
+      // states 6,104 chapters but has 61 list pages (some chapters are not
+      // listed); ceil(6104/100)=62 used to request a non-existent page.
+      totalPages: onclickPages.length ? Math.max.apply(null, onclickPages) : 0,
     };
   }
 
@@ -861,7 +940,9 @@
     addChapters(firstChapters);
     var perPage = firstChapters.length;
     var totalPages = 0;
-    if (jsPag.totalChapters > 0 && perPage > 0) {
+    if (jsPag.totalPages > 0) {
+      totalPages = jsPag.totalPages;
+    } else if (jsPag.totalChapters > 0 && perPage > 0) {
       totalPages = Math.ceil(jsPag.totalChapters / perPage);
     }
     progress(1, totalPages);
@@ -871,44 +952,35 @@
       for (var p = 2; p <= totalPages && pages.length < MAX_TOC_PAGES - 1; p++) {
         pages.push(p);
       }
-      var chain = Promise.resolve(true);
+      var missingPages = [];
+      var chain = Promise.resolve();
       for (var b = 0; b < pages.length; b += TOC_FETCH_BATCH) {
         (function (batch) {
-          chain = chain.then(function (keepGoing) {
-            if (!keepGoing) {
-              return false;
-            }
+          chain = chain.then(function () {
             return Promise.all(batch.map(function (page) {
-              return fetchListPage(jsPag.urlFor(page))
-                .then(function (doc) {
-                  return { page: page, doc: doc };
-                })
-                .catch(function () {
-                  return { page: page, doc: null };
-                });
+              return withScanRetry(function () { return fetchListPage(jsPag.urlFor(page)); })
+                .then(function (doc) { return { page: page, doc: doc }; })
+                .catch(function () { return { page: page, doc: null }; });
             })).then(function (results) {
-              var ok = true;
-              var lastPage = 0;
-              results.sort(function (a, b) {
-                return a.page - b.page;
+              results.sort(function (a, b) { return a.page - b.page; });
+              // Keep later successful pages even if one page fails; the old
+              // break discarded everything after the first transient 500.
+              results.forEach(function (result) {
+                if (!result.doc) { missingPages.push(result.page); return; }
+                addChapters(collectChaptersFromDoc(result.doc, selectors, jsPag.urlFor(result.page)));
               });
-              for (var i = 0; i < results.length; i++) {
-                if (!results[i].doc) {
-                  ok = false;
-                  break;
-                }
-                lastPage = results[i].page;
-                addChapters(collectChaptersFromDoc(results[i].doc, selectors, jsPag.urlFor(results[i].page)));
-              }
-              if (lastPage > 0) {
-                progress(lastPage, totalPages);
-              }
-              return ok;
+              progress(batch[batch.length - 1], totalPages);
             });
           });
         })(pages.slice(b, b + TOC_FETCH_BATCH));
       }
       return chain.then(function () {
+        if (missingPages.length) {
+          var e = new Error("Trang mục lục lỗi sau khi thử lại: " + missingPages.join(", ") +
+            ". Trang web đang lỗi, hãy thử quét lại sau.");
+          e.code = "scan_incomplete";
+          throw e;
+        }
         return all;
       });
     }
@@ -924,7 +996,7 @@
         return Promise.resolve(all);
       }
       var next = currentPage + 1;
-      return fetchListPage(jsPag.urlFor(next)).then(function (doc) {
+      return withScanRetry(function () { return fetchListPage(jsPag.urlFor(next)); }).then(function (doc) {
         var found = collectChaptersFromDoc(doc, selectors, jsPag.urlFor(next));
         var added = addChapters(found);
         currentPage = next;
@@ -946,22 +1018,17 @@
   // Only used when the current page IS a chapter page (its URL contains
   // /chuong-N); a TOC page's own chapter links must not trigger this.
   function findNovelPageUrl() {
-    if (!/\/chuong-\d+/.test(location.href)) {
+    try {
+      var current = new URL(location.href);
+      var m = /^(.*\/[^\/]+)\/chuong-\d+(?:[-\/]|$)/.exec(current.pathname);
+      if (!m) return null;
+      current.pathname = m[1];
+      current.search = "";
+      current.hash = "";
+      return current.href;
+    } catch (e) {
       return null;
     }
-    var links = document.querySelectorAll("a[href]");
-    for (var i = 0; i < links.length; i++) {
-      var href = links[i].getAttribute("href") || "";
-      var m = /\/([^\/]+)\/chuong-\d+/.exec(href);
-      if (m) {
-        try {
-          return new URL("/" + m[1], location.href).href;
-        } catch (e) {
-          return null;
-        }
-      }
-    }
-    return null;
   }
 
   // Is this element (probably) visible? Used to avoid clicking a hidden
@@ -1074,7 +1141,7 @@
             chapters = collectLinksHeuristic(modal);
           }
         }
-        if (chapters.length > 0 || waited >= 3000) {
+        if (chapters.length > 0 || waited >= 15000) {
           clearInterval(timer);
           closeModal();
           resolve(chapters);
@@ -1088,10 +1155,8 @@
       var rule = YXExtract.siteRuleFor(location.hostname);
       var selectors = rule && rule.list ? [rule.list] : GENERIC_LIST_SELECTORS;
       var tocUrl = findTocLink(document);
-      var onPageChapters = collectLinksFrom(document, selectors);
-      if (onPageChapters.length === 0) {
-        onPageChapters = collectLinksHeuristic(document);
-      }
+      var selectChapters = collectChapterJumpSelect(document, location.href);
+      var onPageChapters = collectChaptersFromDoc(document, selectors, location.href);
 
       function reply(chapters, title, url, source) {
         post({
@@ -1103,6 +1168,11 @@
           top: IS_TOP,
           chapters: chapters,
         });
+      }
+
+      if (selectChapters.length > 0) {
+        reply(selectChapters, pageTitle(), location.href, "page");
+        return;
       }
 
       // Last resort for chapter pages: open the site's chapter-list modal
@@ -1126,19 +1196,19 @@
       // numbered links may be javascript: with no fetchable URL at all),
       // then URL pagination. An empty result falls back to the modal /
       // on-page links rather than reporting zero.
-      function scanTocDoc(tocDoc, url, title) {
+      function scanTocDoc(tocDoc, url, title, onEmpty) {
         var jsPag = findJsPagination(tocDoc, url);
         var walker = jsPag
           ? paginateJsToc(tocDoc, url, selectors, jsPag, requestId)
           : paginateToc(tocDoc, url, selectors);
         walker.then(function (chapters) {
           if (chapters.length === 0) {
-            modalFallback();
+            (onEmpty || modalFallback)();
           } else {
             reply(chapters, title, url, "toc");
           }
         }).catch(function (e) {
-          fail(requestId, "scan_failed", String(e && e.message || e));
+          fail(requestId, (e && e.code) || "scan_failed", String(e && e.message || e));
         });
       }
 
@@ -1148,7 +1218,7 @@
       // link exists, follow it and walk EVERY TOC page instead of trusting
       // the current page's list.
       if (tocUrl && tocUrl !== location.href) {
-        fetchDocument(tocUrl)
+        withScanRetry(function () { return fetchDocument(tocUrl); })
           .then(function (tocDoc) {
             var titleEl = tocDoc.querySelector("h1");
             var tocTitle = titleEl ? textOf(titleEl) : pageTitle();
@@ -1167,17 +1237,29 @@
       // text, so findTocLink can never see it.)
       var novelUrl = findNovelPageUrl();
       if (novelUrl && novelUrl !== location.href) {
-        fetchDocument(novelUrl)
+        function derivedPageFailed(e) {
+          // A modal block is a real (partial) chapter list; recommendations
+          // on the chapter page are not. If the modal is empty too, say the
+          // site failed instead of presenting on-page junk as a full scan.
+          collectFromChapterModal().then(function (modalChapters) {
+            if (modalChapters.length > 0) {
+              reply(modalChapters, pageTitle(), location.href, "modal");
+            } else {
+              fail(requestId, "toc_fetch_failed",
+                "Không tải được danh sách chương (" + String(e && e.message || e || "trang truyện rỗng") +
+                "). Trang web đang lỗi, hãy thử lại sau.");
+            }
+          });
+        }
+        withScanRetry(function () { return fetchDocument(novelUrl); })
           .then(function (tocDoc) {
             var titleEl = tocDoc.querySelector("h1");
             var tocTitle = titleEl ? textOf(titleEl) : pageTitle();
-            scanTocDoc(tocDoc, novelUrl, tocTitle);
+            scanTocDoc(tocDoc, novelUrl, tocTitle, function () {
+              derivedPageFailed(new Error("trang truyện không có danh sách chương"));
+            });
           })
-          .catch(function () {
-            // Novel page unreachable (the derivation is a guess): modal
-            // (100) or on-page links instead of an error.
-            modalFallback();
-          });
+          .catch(derivedPageFailed);
         return;
       }
 
@@ -1192,7 +1274,7 @@
         walker.then(function (chapters) {
           reply(chapters, pageTitle(), location.href, "page");
         }).catch(function (e) {
-          fail(requestId, "scan_failed", String(e && e.message || e));
+          fail(requestId, (e && e.code) || "scan_failed", String(e && e.message || e));
         });
         return;
       }
@@ -1201,7 +1283,7 @@
       // modal; otherwise report empty honestly.
       modalFallback();
     } catch (e) {
-      fail(requestId, "scan_failed", String(e && e.message || e));
+      fail(requestId, (e && e.code) || "scan_failed", String(e && e.message || e));
     }
   }
 

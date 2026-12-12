@@ -26,7 +26,12 @@ native port (`yxNovel`).
 > background page was added, for the same reason; the background page has
 > the same stale-record guard. Rule: **any** future manifest/permission
 > change needs a NEW extension id, or a clean app reinstall — never assume
-> an install-over re-reads the manifest.
+> an install-over re-reads the manifest. Correction (2026-12-12, shipped
+> Gecko 161 code inspected): `ensureBuiltIn` compares id AND manifest
+> version; same id+version skips reinstall, a different version takes the
+> built-in update path. JS-only fixes therefore bump the version (1.0.4)
+> and keep the id, then require a real install-over test because native
+> script-cache behaviour is not proven locally.
 
 Batch B (media / link capture) extends this same bridge: add new `yx.*` message
 types below and a new handler in the feature code. Do NOT create a second
@@ -152,6 +157,7 @@ That asymmetry shapes the whole protocol:
 | `http_error` | Chapter fetch returned a non-OK HTTP status. |
 | `toc_fetch_failed` | The table-of-contents page could not be fetched while scanning. |
 | `scan_failed` | Unexpected failure while scanning. |
+| `scan_incomplete` | Known TOC pages still failed after transient-error retries; never report a silent partial list as complete. |
 | `fetch_failed` | Unexpected failure while fetching a chapter. |
 | `empty_chapter` | The chapter page loaded but contained no readable text. |
 | `extract_failed` | Unexpected failure extracting the current page. |
@@ -203,6 +209,13 @@ That asymmetry shapes the whole protocol:
   ("Đang quét trang 12/62…") during a JS-paginated scan.
   Known limit: a TOC that loads only via JS ("load more" button, no
   pagination links) still exposes only its first chunk.
+  WordPress multipage novels may instead put the complete list in
+  `select.chapter-jump[data-url-tpl]` options (verified structurally
+  2026-12-12); that select is checked first, archive pagination selects
+  are excluded. Transient TOC 429/5xx/network failures are retried; a
+  derived novel page that still fails yields a modal block or an honest
+  error, never recommendation links. The onclick last page bounds JS
+  pagination when present, and native scan timeout is inactivity-based.
 - **Why no click-crawl:** the obvious alternative for JS pagination —
   clicking the page numbers in the live tab, 62 times, waiting for the list
   to change after each click — was evaluated and NOT built. It needs native

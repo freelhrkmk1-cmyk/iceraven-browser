@@ -52,6 +52,10 @@ var YXExtract = (function () {
     // truyenfull / truyenyy / Vietnamese novel sites
     { host: "truyenfull", list: "#list-chapter a, .list-chapter a", content: "#chapter-c, .chapter-c", title: "h1, .chapter-title" },
     { host: "truyenyy", list: ".list-chapter a", content: "#chapter-content, .chapter-content", title: "h1" },
+    // WordPress multipage novels: complete list is select.chapter-jump in
+    // the content script; h1 repeats the novel title on every page, so use
+    // no extracted chapter title and preserve the scan's "Chương N".
+    { host: "doctruyen14.biz", content: ".entry-content", title: ".yx-no-chapter-title" },
     // generic Chinese aggregators
     { host: "xswang", list: "#list a", content: "#content", title: "h1" },
   ];

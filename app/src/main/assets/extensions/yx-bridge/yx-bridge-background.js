@@ -55,7 +55,7 @@
    * an old version), connectNative can never succeed — stay inert so it
    * cannot shadow the current record's instance. Fail-open: if the
    * manifest cannot be read at all, run normally. */
-  var EXPECTED_BRIDGE_VERSION = "1.0.3";
+  var EXPECTED_BRIDGE_VERSION = "1.0.4";
   try {
     var selfManifest = (typeof browser !== "undefined" && browser.runtime && browser.runtime.getManifest)
       ? browser.runtime.getManifest()

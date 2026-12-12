@@ -303,7 +303,7 @@ class YxBridgeController(
         const val EXTENSION_ID = "yx-bridge3@yx.browser"
 
         /** Manifest version bundled in the APK. Must match `version` in manifest.json. */
-        const val BRIDGE_MANIFEST_VERSION = "1.0.3"
+        const val BRIDGE_MANIFEST_VERSION = "1.0.4"
 
         /** Resource URL of the extension inside the APK (see WebExtensionRuntime.installBuiltInWebExtension). */
         const val EXTENSION_URL = "resource://android/assets/extensions/yx-bridge/"
