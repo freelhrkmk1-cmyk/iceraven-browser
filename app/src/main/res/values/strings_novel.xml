@@ -73,4 +73,13 @@
     <string name="novel_download_notification_progress">Đã tải %1$d/%2$d chương</string>
     <string name="novel_download_notification_cancel">Hủy tải</string>
     <string name="novel_download_notification_paused">Tải truyện tạm dừng: %1$s</string>
+    <!-- Independent TXT to EPUB conversion -->
+    <string name="txt_epub_menu_title">Chuyển TXT sang EPUB</string>
+    <string name="txt_epub_started">Đang chuyển TXT sang EPUB ở nền…</string>
+    <string name="txt_epub_notification_channel">Chuyển TXT sang EPUB</string>
+    <string name="txt_epub_notification_working">Đang chuyển sang EPUB: %1$s</string>
+    <string name="txt_epub_notification_progress">Đã xử lý %1$d chương…</string>
+    <string name="txt_epub_notification_done">Đã tạo EPUB: %1$s</string>
+    <string name="txt_epub_notification_done_detail">%1$d chương, %2$s. File TXT gốc vẫn nguyên.</string>
+    <string name="txt_epub_notification_failed">Chuyển EPUB thất bại: %1$s</string>
 </resources>

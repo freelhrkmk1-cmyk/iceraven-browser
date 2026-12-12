@@ -278,6 +278,9 @@ sealed class MenuAction : MenuEvent {
          */
         data object DownloadNovel : Navigate()
 
+        /** [Navigate] action for independent TXT to EPUB conversion (YX). */
+        data object ConvertTxtToEpub : Navigate()
+
         /**
          * [Navigate] action dispatched when the user clicks to download video / audio from
          * the current page (YX feature, see MediaDownloadMenuItemProvider).

@@ -47,26 +47,36 @@ class NovelDownloadMenuItemProvider(
     private val browserStore: BrowserStore,
     private val target: MenuTarget,
     private val onDownloadNovelRequested: (tabId: String) -> Unit,
+    private val onConvertTxtToEpubRequested: () -> Unit = {},
     scope: CoroutineScope,
 ) : MenuItemProvider {
 
     override val itemsFlow: StateFlow<List<MenuItem>> =
         if (target == MenuTarget.CustomizeMenu) {
-            MutableStateFlow(listOf(DEFAULT_MENU_ITEM)).asStateFlow()
+            MutableStateFlow(listOf(DEFAULT_MENU_ITEM, EPUB_MENU_ITEM)).asStateFlow()
         } else {
             browserStore.stateFlow
                 .distinctUntilChangedBy { target.browserSessionFrom(it)?.content?.url }
-                .map { listOfNotNull(it.downloadNovelItem()) }
+                .map { listOfNotNull(it.downloadNovelItem(), it.convertTxtToEpubItem()) }
                 .stateIn(
                     scope = scope,
                     started = SharingStarted.Eagerly,
-                    initialValue = listOfNotNull(browserStore.state.downloadNovelItem()),
+                    initialValue = listOfNotNull(
+                        browserStore.state.downloadNovelItem(),
+                        browserStore.state.convertTxtToEpubItem(),
+                    ),
                 )
         }
 
-    override fun handles(event: MenuEvent) = event == MenuAction.Navigate.DownloadNovel
+    override fun handles(event: MenuEvent) =
+        event == MenuAction.Navigate.DownloadNovel || event == MenuAction.Navigate.ConvertTxtToEpub
 
     override fun onEvent(event: MenuEvent, menu: MenuHost) {
+        if (event == MenuAction.Navigate.ConvertTxtToEpub) {
+            menu.dismiss()
+            onConvertTxtToEpubRequested()
+            return
+        }
         if (event != MenuAction.Navigate.DownloadNovel) {
             return
         }
@@ -84,10 +94,20 @@ class NovelDownloadMenuItemProvider(
         )
     }
 
+    private fun BrowserState.convertTxtToEpubItem(): MenuItem? {
+        target.browserSessionFrom(this) ?: return null
+        return EPUB_MENU_ITEM.copy(onClickEvent = MenuAction.Navigate.ConvertTxtToEpub)
+    }
+
     companion object {
         private val DEFAULT_MENU_ITEM =
             StandardMenuItem(
                 title = MenuItemTitle(Text.Resource(R.string.novel_download_menu_title)),
+                icon = MenuItemIconRes(iconsR.drawable.mozac_ic_download_24),
+            )
+        private val EPUB_MENU_ITEM =
+            StandardMenuItem(
+                title = MenuItemTitle(Text.Resource(R.string.txt_epub_menu_title)),
                 icon = MenuItemIconRes(iconsR.drawable.mozac_ic_download_24),
             )
     }

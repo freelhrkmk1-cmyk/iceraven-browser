@@ -89,6 +89,7 @@ import org.mozilla.fenix.ext.requireComponents
 import org.mozilla.fenix.ipprotection.ui.IPProtectionSnackbarBinding
 import org.mozilla.fenix.downloads2.MediaDownloadDialogFragment
 import org.mozilla.fenix.novel.NovelDownloadDialogFragment
+import org.mozilla.fenix.novel.TxtEpubPickerFragment
 import org.mozilla.fenix.snackbar.FenixSnackbarDelegate
 import org.mozilla.fenix.theme.FirefoxTheme
 import org.mozilla.fenix.translations.TranslationsEnabledSettings
@@ -392,6 +393,13 @@ class MenuFragment : BottomSheetDialogFragment() {
             onDownloadNovelRequested = { tabId ->
                 NovelDownloadDialogFragment.newInstance(tabId)
                     .show(parentFragmentManager, NovelDownloadDialogFragment.TAG)
+            },
+            onConvertTxtToEpubRequested = {
+                if (parentFragmentManager.findFragmentByTag(TxtEpubPickerFragment.TAG) == null) {
+                    parentFragmentManager.beginTransaction()
+                        .add(TxtEpubPickerFragment(), TxtEpubPickerFragment.TAG)
+                        .commitAllowingStateLoss()
+                }
             },
             // YX media download: same pattern for "Tải video".
             onDownloadVideoRequested = { tabId ->

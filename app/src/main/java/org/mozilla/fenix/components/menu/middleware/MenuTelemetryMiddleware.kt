@@ -219,6 +219,9 @@ class MenuTelemetryMiddleware<S : State, A : Action>(private val accessPoint: Me
             MenuAction.Navigate.DownloadNovel ->
                 Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "download_novel_txt"))
 
+            MenuAction.Navigate.ConvertTxtToEpub ->
+                Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "convert_txt_epub"))
+
             MenuAction.Navigate.DownloadVideo ->
                 Events.browserMenuAction.record(Events.BrowserMenuActionExtra(item = "download_video"))
 

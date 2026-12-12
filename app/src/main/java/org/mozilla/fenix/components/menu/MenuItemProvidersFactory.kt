@@ -101,6 +101,7 @@ class MenuItemProvidersFactory(
     // "Tải truyện TXT". Defaults to no-op so the customize-menu preview (which has no
     // tab to download from) and tests keep working without a callback.
     private val onDownloadNovelRequested: (tabId: String) -> Unit = {},
+    private val onConvertTxtToEpubRequested: () -> Unit = {},
     // YX media download: same pattern for "Tải video".
     private val onDownloadVideoRequested: (tabId: String) -> Unit = {},
 ) {
@@ -308,6 +309,7 @@ class MenuItemProvidersFactory(
                     browserStore = browserStore,
                     target = target,
                     onDownloadNovelRequested = onDownloadNovelRequested,
+                    onConvertTxtToEpubRequested = onConvertTxtToEpubRequested,
                     scope = menuViewScope,
                 )
 
